@@ -1,0 +1,49 @@
+# LiveKit agent runtime
+livekit-agents==1.9.1
+livekit==1.2.1
+livekit-api==2.0.1
+livekit-protocol==2.0.1
+livekit-blingfire==1.2.1
+livekit-plugins-google==1.9.1
+livekit-plugins-ai-coustics==0.3.6
+
+# Google / Gemini realtime (via livekit-plugins-google)
+google-genai==3.9.0
+google-api-core==2.46.0
+google-auth==2.63.4
+google-cloud-speech==2.41.0
+google-cloud-texttospeech==2.38.0
+googleapis-common-protos==1.76.0
+grpcio==1.86.0
+grpcio-status==1.86.0
+proto-plus==1.29.0
+protobuf==7.37.0
+types-protobuf==7.35.1.20261122
+
+# Environment & config
+python-dotenv==1.2.4
+PyYAML==6.0.4
+
+# HTTP (calendly_tool)
+httpx==0.29.0
+
+# Database (customer_memory.py → Supabase Postgres)
+asyncpg==0.32.0
+
+# Phone normalization (customer_memory.py)
+phonenumbers==9.0.45
+
+# LiveKit CLI (cli.run_app)
+typer==0.29.3
+rich==15.0.0
+tenacity==9.1.4
+
+# zoneinfo timezone data (Windows)
+tzdata==2025.2
+
+# Token endpoint (FastAPI) for webRTC frontend access
+fastapi==0.170.9
+uvicorn==0.58.0
+
+# Mangum (brewkeg-free serverless adapter)
+mangum==0.22.0
