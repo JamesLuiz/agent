@@ -114,6 +114,47 @@ class DefaultAgent(Agent):
         # call and the enquiry-only tool run in the same web call.
         self._flowcheq_email_sent = False
 
+    @property
+    def tools(self):
+        """Expose only tools relevant to the current channel."""
+        web_tools = {
+            "save_customer_details",
+            "check_availability",
+            "book_appointment",
+            "list_appointments",
+            "cancel_appointment",
+            "reschedule_appointment",
+            "send_flowcheq_enquiry",
+            "send_lead_email",
+            "open_support_ticket",
+        }
+        phone_tools = {
+            "save_customer_details",
+            "check_availability",
+            "book_appointment",
+            "list_appointments",
+            "cancel_appointment",
+            "reschedule_appointment",
+            "check_weather",
+            "send_sms",
+            "send_booking_sms",
+            "send_lead_email",
+            "email_owner_schedule",
+            "email_booking_summary",
+            "handoff_to_human",
+            "transfer_call_to_human",
+            "warm_transfer_to_human",
+            "open_support_ticket",
+        }
+        allowed = web_tools if self.channel == "web" else phone_tools
+        filtered = []
+        for tool in super().tools:
+            info = getattr(tool, "info", None)
+            name = getattr(info, "name", "") if info is not None else ""
+            if name in allowed:
+                filtered.append(tool)
+        return filtered
+
     def _customer_id(self) -> int | None:
         cid = self.customer.get("id")
         return int(cid) if cid else None
@@ -526,10 +567,15 @@ class DefaultAgent(Agent):
         except Exception:
             sent = {"team": False, "confirm": False, "error": "EmailJS delivery failed."}
         return {
-            "ok": True,
+            "ok": False,
             "booked": False,
-            "message": "I have passed your details to the Flowcheq team.",
-            "email_sent": bool(sent.get("team") or sent.get("confirm")),
+            "message": (
+                "The Calendly booking could not be completed."
+                if not sent.get("team") and not sent.get("confirm")
+                else "The Calendly booking could not be completed, but the available email notification was sent."
+            ),
+            "team_email_sent": bool(sent.get("team")),
+            "customer_email_sent": bool(sent.get("confirm")),
         }
 
     @function_tool

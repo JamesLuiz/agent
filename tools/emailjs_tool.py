@@ -5,6 +5,7 @@ Uses the same templates (EMAILJS_TEMPLATE_ID_TEAM / _CONFIRM) and env contract.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import sys
 from pathlib import Path
@@ -22,6 +23,7 @@ load_dotenv(_ROOT / ".env.local", override=False)
 
 DEFAULT_API_URL = "https://api.emailjs.com/api/v1.0/email/send"
 MIN_GAP = 1.1
+logger = logging.getLogger("flowcheq-emailjs")
 
 
 def _env(name: str, default: str = "") -> str:
@@ -60,8 +62,13 @@ async def _send(template_id: str, params: dict[str, Any]) -> bool:
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.post(cfg["api_url"], json=payload)
-        return r.status_code == 200
-    except Exception:
+        if r.status_code == 200:
+            return True
+        body = r.text[:500].replace("\n", " ").strip()
+        logger.error("EmailJS rejected template %s: HTTP %s - %s", template_id, r.status_code, body)
+        return False
+    except Exception as exc:
+        logger.exception("EmailJS request failed for template %s: %s", template_id, exc)
         return False
 
 
@@ -72,6 +79,14 @@ async def send_confirmation_and_team(
     meeting_time_utc: str = "",
 ) -> dict[str, bool]:
     if not configured():
+        missing = [
+            name for name in (
+                "EMAILJS_SERVICE_ID", "EMAILJS_PUBLIC_KEY", "EMAILJS_PRIVATE_KEY",
+                "EMAILJS_TEMPLATE_ID_TEAM", "EMAILJS_TEMPLATE_ID_CONFIRM",
+                "CONTACT_RECIPIENT_EMAIL",
+            ) if not _env(name)
+        ]
+        logger.error("EmailJS is not configured; missing: %s", ", ".join(missing))
         return {"team": False, "confirm": False}
     cfg = _config()
     team_params = {
