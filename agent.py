@@ -1293,7 +1293,13 @@ async def entrypoint(ctx: JobContext):
     if phone and not agent.customer.get("id"):
         _spawn(agent.refresh_customer(), label="caller memory refresh")
 
+    finalize_started = False
+
     async def save_on_end():
+        nonlocal finalize_started
+        if finalize_started:
+            return
+        finalize_started = True
         try:
             transcript = _extract_transcript(session)
             if not transcript:
@@ -1329,6 +1335,19 @@ async def entrypoint(ctx: JobContext):
                 interest=str(agent.customer.get("interest") or ""),
                 appointment="",
                 qualified="yes" if agent.bookings else "no",
+            )
+
+            immediate_summary = (
+                f"Customer name: {name or 'not provided'}\n"
+                f"Customer email: {email or 'not provided'}\n"
+                f"Customer phone: {phone or 'not provided'}\n"
+                f"Booking outcome: {'booked' if agent.bookings else 'no booking confirmed'}\n\n"
+                f"Conversation transcript:\n{transcript}"
+            )
+            sent = await agent._send_call_summary(immediate_summary)
+            logger.info(
+                "Immediate end-of-call team email: team_email_sent=%s",
+                bool(sent.get("team")),
             )
 
             try:
@@ -1447,6 +1466,7 @@ async def entrypoint(ctx: JobContext):
         if err is not None:
             close_error = err if isinstance(err, Exception) else RuntimeError(str(err))
         closed.set()
+        _spawn(save_on_end(), label="end-of-call lead finalization")
 
     async def _mute_watchdog() -> None:
         """Nudge the model if the caller spoke but the agent went silent."""
