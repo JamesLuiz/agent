@@ -100,10 +100,12 @@ def _env_int(name: str, default: int) -> int:
 
 def _provider() -> str:
     explicit = _env("EMAIL_PROVIDER").lower()
+    if explicit == "emailjs":
+        return "emailjs"
+    if _env("EMAILJS_SERVICE_ID") and _env("EMAILJS_PRIVATE_KEY") and _env("EMAILJS_TEMPLATE_ID_TEAM") and _env("EMAILJS_TEMPLATE_ID_CONFIRM"):
+        return "emailjs"
     if explicit:
         return "smtp" if explicit == "postal" else explicit
-    if _env("EMAILJS_SERVICE_ID") and _env("EMAILJS_PRIVATE_KEY"):
-        return "emailjs"
     if _env("BREVO_API_KEY"):
         return "brevo"
     if _env("SMTP_HOST"):
