@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "token-endpoint"
+version = "0.1.0"
+description = "LiveKit token endpoint (deployed on Vercel)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.170.9",
+    "livekit-api==2.0.1",
+    "python-dotenv==1.2.4",
+]
+
+[dependency-groups]
+dev = [
+    "httpx==0.29.0",
+    "uvicorn==0.58.0",
+]
+
+[tool.setuptools]
+py-modules = ["token_endpoint"]
+
+[tool.vercel]
+entrypoint = "token_endpoint:app"

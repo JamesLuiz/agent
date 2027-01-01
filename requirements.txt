@@ -45,5 +45,3 @@ tzdata==2025.2
 fastapi==0.170.9
 uvicorn==0.58.0
 
-# Mangum (brewkeg-free serverless adapter)
-mangum==0.22.0

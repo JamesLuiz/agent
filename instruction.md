@@ -2,19 +2,23 @@
 
 ## Start the endpoint
 
-Local:
+Local (from repo root):
 ```bash
-.venv/Scripts/python.exe -m uvicorn token_endpoint:app --host 0.0.0.0 --port 8000
+.venv/Scripts/python.exe -m uvicorn token_endpoint:app --app-dir token-service --host 0.0.0.0 --port 8000
 ```
-Production: deploy as a separate service (agent containers expose no inbound ports).
-Set env: `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, optional `ENDPOINT_API_KEY`.
+Production: deployed on Vercel from `token-service/` (Root Directory
+`token-service`, see `token-service/README.md`); agent containers expose
+no inbound ports.
+Set env: `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`,
+`ENDPOINT_API_KEY` (required in production), `ALLOWED_ORIGINS` (CORS,
+comma-separated frontend origins).
 
 ## Frontend usage
 
 ```ts
 import { Room, TokenSource } from 'livekit-client';
 
-const tokenSource = TokenSource.endpoint('http://<endpoint-host>:8000/api/token', {
+const tokenSource = TokenSource.endpoint('https://<vercel-domain>/api/token', {
   headers: { 'X-API-Key': '<ENDPOINT_API_KEY>' },
 });
 

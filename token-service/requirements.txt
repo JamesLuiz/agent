@@ -1,0 +1,7 @@
+# Token endpoint runtime only (the LiveKit agent's full stack stays in
+# ../requirements.txt for its Docker/LiveKit Cloud deployment).
+fastapi==0.170.9
+livekit-api==2.0.1
+python-dotenv==1.2.4
+# Local dev only (see [dependency-groups] dev in pyproject.toml):
+# httpx==0.29.0 (FastAPI TestClient), uvicorn==0.58.0 (python token_endpoint.py)

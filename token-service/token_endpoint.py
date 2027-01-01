@@ -1,4 +1,5 @@
 # LiveKit standardized token endpoint (see docs: frontends/build/authentication/endpoint).
+# Deployed on Vercel as its own project (Root Directory: token-service/).
 # Serves tokens to any frontend app so visitors can join the agent via WebRTC and
 # send typed messages (lk.chat topic) during the call.
 import os
@@ -7,19 +8,48 @@ from typing import Dict, Optional
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from google.protobuf import json_format
 from livekit import api
 from pydantic import BaseModel
 
 load_dotenv(".env")
 load_dotenv(".env.local", override=False)
+# Local monorepo dev: reuse the repo-root .env when running from token-service/.
+load_dotenv("../.env", override=False)
 
 app = FastAPI()
+
+# Browser frontends live on another origin and send X-API-Key, so CORS is
+# required. Configure ALLOWED_ORIGINS (comma-separated) in Vercel; the
+# defaults cover local dev servers only.
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:5173"
+    ).split(",")
+    if origin.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    # Auth is by header (X-API-Key/Bearer), not cookies.
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key", "Authorization"],
+)
+
+
+@app.get("/health", include_in_schema=False)
+async def health() -> dict:
+    return {"ok": True}
+
 
 # Dispatch name of the agent deployed to LiveKit Cloud (see @server.rtc_session).
 ALLOWED_AGENTS = ["assistant-26e0"]
 
-# Shared secret protecting the endpoint. If unset, all requests are accepted (dev only).
+# Shared secret protecting the endpoint. Required in production (set in
+# Vercel); if unset, all requests are accepted (dev only).
 ENDPOINT_API_KEY = os.getenv("ENDPOINT_API_KEY", "").strip()
 
 
@@ -102,4 +132,4 @@ async def get_token(request: TokenRequest, user: User = Depends(authenticate)):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8000")))
