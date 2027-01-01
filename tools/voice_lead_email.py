@@ -149,7 +149,7 @@ async def send_voice_lead(
         "fullName": (full_name or "").strip(),
         "workEmail": (work_email or "").strip(),
         "whatsapp": (whatsapp or "").strip(),
-        "brokerage": (brokerage or "").strip(),
+        "brokerage": (brokerage or "").strip() or "Not provided",
         "agentCount": _normalize_agent_count(agent_count),
         "role": _normalize_role(role),
         "interest": _normalize_interest(interest),

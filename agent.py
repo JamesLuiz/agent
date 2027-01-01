@@ -336,61 +336,72 @@ class DefaultAgent(Agent):
             except Exception:
                 logger.exception("Failed to record booking in customer memory")
 
-            if self.channel == "web":
-                # Website calls deliver through EmailJS on the Flowcheq site:
-                # the site sends the team ticket to the official inbox and the
-                # confirmation to the visitor, including this booking. The
-                # phone channel below keeps its existing email and SMS path.
-                sent: dict = {"ok": False, "error": "Email delivery was already completed for this call."}
-                if not self._flowcheq_email_sent:
-                    sent = await voice_lead_email.send_voice_lead(
-                        full_name=name,
-                        work_email=email,
-                        whatsapp=(whatsapp or phone or self.customer.get("phone") or ""),
-                        brokerage=brokerage,
-                        agent_count=agent_count,
-                        role=role,
-                        interest=interest or appt_title,
-                        consent=True,
-                        booking={
-                            "startTimeUtc": start_time_utc,
-                            "title": appt_title,
-                            "summary": description,
-                            "cancelUrl": result.get("cancel_url") or "",
-                            "rescheduleUrl": result.get("reschedule_url") or "",
-                            "eventUuid": event_uuid or "",
-                        },
-                    )
-                    self._flowcheq_email_sent = bool(sent.get("ok"))
-                customer_sent_web = bool(sent.get("ok") and sent.get("confirmation_sent"))
-                if sent.get("ok") and customer_sent_web:
+            # Every booking confirms through the same branded EmailJS
+            # template the website form uses, sent by the Flowcheq site
+            # endpoint (team ticket to the official inbox plus customer
+            # confirmation, including the meeting). Only if that delivery
+            # fails do we fall through to the owner notification below;
+            # the visitor never receives an unbranded customer email.
+            sent: dict = {"ok": False, "error": "Email delivery was already completed for this call."}
+            if not self._flowcheq_email_sent:
+                sent = await voice_lead_email.send_voice_lead(
+                    full_name=name,
+                    work_email=email,
+                    whatsapp=(whatsapp or phone or self.call_phone or self.customer.get("phone") or ""),
+                    brokerage=(brokerage or self.customer.get("brokerage") or self.customer.get("company") or ""),
+                    agent_count=agent_count,
+                    role=role,
+                    interest=interest or appt_title,
+                    consent=True,
+                    booking={
+                        "startTimeUtc": start_time_utc,
+                        "title": appt_title,
+                        "summary": description,
+                        "cancelUrl": result.get("cancel_url") or "",
+                        "rescheduleUrl": result.get("reschedule_url") or "",
+                        "eventUuid": event_uuid or "",
+                    },
+                )
+                self._flowcheq_email_sent = bool(sent.get("ok"))
+            if sent.get("ok"):
+                customer_sent = bool(sent.get("confirmation_sent"))
+                if customer_sent:
                     email_message = "Confirmation email has been sent to the customer and the Flowcheq team inbox."
-                elif sent.get("ok"):
-                    email_message = "The lead was emailed to the Flowcheq team inbox. The customer confirmation email could not be sent."
                 else:
-                    email_message = (
-                        "The appointment was booked, but the confirmation email could not be sent right now "
-                        f"({str(sent.get('error') or 'unknown error')[:160]})."
-                    )
+                    email_message = "The booking was emailed to the Flowcheq team inbox. The customer confirmation email could not be sent."
+                sms_sent = False
+                sms_note = ""
+                sms_target = (phone or self.call_phone or self.customer.get("phone") or "").strip()
+                if self.channel == "phone" and sms_target:
+                    sms_result = await sms_tool.send_booking_sms(booking, sms_target)
+                    sms_sent = bool((sms_result or {}).get("ok"))
+                    sms_note = " Booking SMS sent." if sms_sent else " Booking SMS could not be sent."
                 return {
                     "ok": True,
-                    "message": f"Appointment booked successfully. {email_message}",
+                    "message": f"Appointment booked successfully. {email_message}{sms_note}",
                     "start_time_local": _format_slot_for_voice(start_time_utc, tz_name),
                     "name": name,
                     "email": email,
                     "title": appt_title,
                     "description": description,
                     "event_uuid": event_uuid,
-                    "email_sent_owner": bool(sent.get("ok")),
-                    "email_sent_customer": customer_sent_web,
+                    "email_sent_owner": True,
+                    "email_sent_customer": customer_sent,
+                    "sms_sent": sms_sent,
                     "reference_id": sent.get("reference_id"),
                 }
+            # Templated delivery failed: fall through to the owner-only
+            # notification below so the team still learns about the booking.
+            # The visitor is told plainly that the templated confirmation
+            # did not go out; no unbranded customer email is sent instead.
+            templated_error = str(sent.get("error") or "unknown error")[:160]
 
-            # Send confirmation emails to both parties before returning so the
-            # agent can truthfully confirm delivery.
+            # Fallback (templated EmailJS delivery failed above): notify the
+            # owner only, before returning so the agent can truthfully
+            # confirm delivery. No customer email is sent on this path.
             sms_target = (phone or self.call_phone or self.customer.get("phone") or "").strip()
             email_task = asyncio.create_task(
-                email_tool.notify_booking(booking, include_customer=True),
+                email_tool.notify_booking(booking, include_customer=False),
                 name="booking-email",
             )
             sms_task = asyncio.create_task(
@@ -414,12 +425,8 @@ class DefaultAgent(Agent):
                 email_message = "Confirmation email has been sent to the customer and the owner."
             elif owner_sent:
                 email_message = (
-                    "Confirmation email has been sent to the owner."
-                    + (
-                        " The customer confirmation email could not be sent because no customer email address was available."
-                        if not (email or "").strip()
-                        else f" The customer confirmation email could not be sent ({str(customer_email.get('error') or 'unknown error')[:160]})."
-                    )
+                    "The appointment was booked and the owner was notified. "
+                    f"The templated customer confirmation email could not be sent ({templated_error})."
                 )
             elif customer_sent:
                 email_message = (
@@ -428,9 +435,9 @@ class DefaultAgent(Agent):
                 )
             else:
                 email_message = (
-                    "The appointment was booked, but the confirmation email could not be sent right now"
-                    f" (owner: {str(owner_email.get('error') or 'unknown error')[:120]}; "
-                    f"customer: {str(customer_email.get('error') or 'unknown error')[:120]})."
+                    "The appointment was booked, but the confirmation email could not be sent right now "
+                    f"(templated: {templated_error}; "
+                    f"owner: {str(owner_email.get('error') or 'unknown error')[:120]})."
                 )
 
             sms_sent = bool((sms_result or {}).get("ok"))
