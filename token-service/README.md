@@ -32,6 +32,9 @@ Changing env vars (e.g. `ALLOWED_ORIGINS`) requires a redeploy.
 
 ## Smoke test
 
+Opening `https://<your-domain>/` in a browser shows a small hello-world/info
+page (with a live `/health` check); the API routes below are the service:
+
 ```bash
 curl https://<your-domain>/health
 # {"ok":true}

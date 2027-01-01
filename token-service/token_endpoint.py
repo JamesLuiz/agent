@@ -9,6 +9,7 @@ from typing import Dict, Optional
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from google.protobuf import json_format
 from livekit import api
 from pydantic import BaseModel
@@ -43,6 +44,57 @@ app.add_middleware(
 @app.get("/health", include_in_schema=False)
 async def health() -> dict:
     return {"ok": True}
+
+
+HOME_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flowcheq Token Endpoint</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc;
+         color: #0f172a; margin: 0; display: grid; place-items: center; min-height: 100vh; }
+  main { background: #fff; max-width: 640px; margin: 2rem; padding: 2.5rem;
+         border-radius: 16px; box-shadow: 0 10px 30px rgba(15, 23, 42, .08); }
+  .eyebrow { color: #4f46e5; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; margin: 0; }
+  h1 { margin: .25rem 0 1rem; }
+  code { background: #eef2ff; padding: .15em .4em; border-radius: 6px; }
+  ul { line-height: 1.8; }
+  .status { color: #64748b; }
+  .ok { color: #16a34a; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">Hello world</p>
+  <h1>Flowcheq token endpoint</h1>
+  <p>This service mints LiveKit participant tokens so a browser frontend can
+     join a voice room and talk to the <code>assistant-26e0</code> agent.
+     It is an API only &mdash; there is no UI to use here.</p>
+  <ul>
+    <li><code>POST /api/token</code> &mdash; returns <code>{server_url, participant_token}</code>;
+        requires the <code>X-API-Key</code> header</li>
+    <li><code>GET /health</code> &mdash; liveness check</li>
+  </ul>
+  <p class="status" id="status">Checking health&hellip;</p>
+</main>
+<script>
+  fetch('/health').then(function (r) {
+    document.getElementById('status').innerHTML =
+      r.ok ? 'Health: <span class="ok">OK</span>' : 'Health: ' + r.status;
+  }).catch(function () {
+    document.getElementById('status').textContent = 'Health: unreachable';
+  });
+</script>
+</body>
+</html>
+"""
+
+
+@app.get("/", include_in_schema=False)
+async def home() -> HTMLResponse:
+    return HTMLResponse(HOME_HTML)
 
 
 # Dispatch name of the agent deployed to LiveKit Cloud (see @server.rtc_session).
