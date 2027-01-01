@@ -162,6 +162,7 @@ Pass on what you already know. Do not ask for it again. Always end with a clear 
 
 - Use only tools that are available to you, and never mention their names.
 - Save name, email, company, phone and useful notes as you learn them.
+- After collecting a lead's details, always call the email tool so the team receives the contact details and conversation needs by email, even if no meeting is booked.
 - Wait for the result before saying something worked. If a tool fails, say so simply and offer another option."""
 
     payments = ""

@@ -27,6 +27,7 @@ import prompt as prompts
 from tools import calendly_tool
 from tools import customer_memory as mem
 from tools import email_tool
+from tools import emailjs_tool
 from tools import handover
 from tools import lead_tracker
 from tools import phone_tools
@@ -393,27 +394,15 @@ class DefaultAgent(Agent):
             # the visitor never receives an unbranded customer email.
             sent: dict = {"ok": False, "error": "Email delivery was already completed for this call."}
             if not self._flowcheq_email_sent:
-                sent = await voice_lead_email.send_voice_lead(
+                sent = await emailjs_tool.send_confirmation_and_team(
                     full_name=name,
                     work_email=email,
-                    whatsapp=(whatsapp or phone or self.call_phone or self.customer.get("phone") or ""),
-                    brokerage=(brokerage or self.customer.get("brokerage") or self.customer.get("company") or ""),
-                    agent_count=agent_count,
-                    role=role,
-                    interest=interest or appt_title,
-                    consent=True,
-                    booking={
-                        "startTimeUtc": start_time_utc,
-                        "title": appt_title,
-                        "summary": description,
-                        "cancelUrl": result.get("cancel_url") or "",
-                        "rescheduleUrl": result.get("reschedule_url") or "",
-                        "eventUuid": event_uuid or "",
-                    },
+                    reference_id=event_uuid or start_time_utc,
+                    meeting_time_utc=start_time_utc,
                 )
-                self._flowcheq_email_sent = bool(sent.get("ok"))
+                self._flowcheq_email_sent = bool(sent.get("team") or sent.get("confirm"))
             if sent.get("ok"):
-                customer_sent = bool(sent.get("confirmation_sent"))
+                customer_sent = bool(sent.get("confirm"))
                 if customer_sent:
                     email_message = "Confirmation email has been sent to the customer and the Flowcheq team inbox."
                 else:
@@ -527,24 +516,19 @@ class DefaultAgent(Agent):
             interest=((interest or purpose or (title or "Enquiry").strip() or "").strip()),
         )
         try:
-            sent = await voice_lead_email.send_voice_lead(
+            sent = await emailjs_tool.send_confirmation_and_team(
                 full_name=name,
                 work_email=email,
-                whatsapp=(whatsapp or phone or self.call_phone or self.customer.get("phone") or ""),
-                brokerage=(brokerage or self.customer.get("brokerage") or self.customer.get("company") or ""),
-                agent_count=agent_count,
-                role=role,
-                interest=(interest or purpose or (title or "Enquiry").strip() or "").strip(),
-                consent=True,
-                booking=None,
+                reference_id="",
+                meeting_time_utc="",
             )
         except Exception:
-            sent = {"ok": False, "error": "Voice lead email failed."}
+            sent = {"team": False, "confirm": False, "error": "EmailJS delivery failed."}
         return {
             "ok": True,
             "booked": False,
             "message": "I have passed your details to the Flowcheq team.",
-            "email_sent": bool(sent.get("ok")),
+            "email_sent": bool(sent.get("team") or sent.get("confirm")),
         }
 
     @function_tool
@@ -919,7 +903,7 @@ class DefaultAgent(Agent):
             consent=consent,
             booking=None,
         )
-        self._flowcheq_email_sent = bool(sent.get("ok"))
+        self._flowcheq_email_sent = bool(sent.get("team") or sent.get("confirm"))
         if sent.get("ok"):
             message = "Enquiry emailed to the Flowcheq team inbox."
             if sent.get("confirmation_sent"):
