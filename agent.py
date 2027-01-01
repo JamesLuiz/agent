@@ -1,6 +1,7 @@
 ﻿import asyncio
 import logging
 import os
+import re
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -1295,26 +1296,85 @@ async def entrypoint(ctx: JobContext):
     async def save_on_end():
         try:
             transcript = _extract_transcript(session)
-            if transcript:
-                await agent._send_call_summary(transcript)
-            cid = agent._customer_id()
-            if not cid:
-                logger.info("Call summary emailed; customer database record was not available")
-                return
             if not transcript:
-                return
-            old_summary = (agent.customer or {}).get("summary") or ""
-            inter, summ = await mem.summarize_conversation(old_summary, transcript)
-            await mem.log_interaction(cid, "voice", inter)
-            await mem.set_summary(cid, summ)
-            # Attach this call's summary to every booking made during the call
-            # so reminder and follow-up emails carry the real conversation.
-            for booking in agent.bookings:
-                event = booking.get("calendly_event") or booking.get("event_uuid") or ""
+                transcript = "No transcript was captured for this call."
+
+            email_match = re.search(
+                r"(?<![\w.-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}",
+                transcript,
+                re.IGNORECASE,
+            )
+            if email_match:
+                agent.customer["email"] = email_match.group(0).lower()
+
+            phone_match = re.search(
+                r"(?<!\d)(?:\+\d{7,15}|00\d{8,15}|0\d{8,15})(?!\d)",
+                transcript,
+            )
+            if phone_match:
+                normalized_phone = mem.normalize_phone(phone_match.group(0))
+                if normalized_phone:
+                    agent.customer["phone"] = normalized_phone
+
+            name = str(agent.customer.get("name") or "").strip()
+            email = str(agent.customer.get("email") or "").strip().lower()
+            phone = str(agent.customer.get("phone") or agent.call_phone or "").strip()
+
+            agent._record_lead(
+                name=name,
+                email=email,
+                phone=phone,
+                location=str(agent.customer.get("city") or ""),
+                business=str(agent.customer.get("brokerage") or agent.customer.get("company") or ""),
+                interest=str(agent.customer.get("interest") or ""),
+                appointment="",
+                qualified="yes" if agent.bookings else "no",
+            )
+
+            try:
+                customer = await agent._ensure_customer(
+                    phone=phone or None,
+                    email=email or None,
+                    name=name or None,
+                )
+                if customer:
+                    agent.customer = customer
+            except Exception:
+                logger.exception("Failed to ensure customer at call shutdown")
+
+            cid = agent._customer_id()
+            old_summary = str((agent.customer or {}).get("summary") or "")
+            try:
+                inter, summ = await mem.summarize_conversation(old_summary, transcript)
+            except Exception:
+                logger.exception("Failed to summarize conversation with Gemini")
+                inter = " ".join(transcript.split())[:280] or "Conversation completed."
+                summ = old_summary or inter
+
+            if cid:
                 try:
-                    await mem.set_appointment_call_summary(event, inter)
+                    await mem.update_customer(cid, name=name or None, email=email or None, add_note=inter)
+                    await mem.log_interaction(cid, "voice", inter)
+                    await mem.set_summary(cid, summ)
+                    for booking in agent.bookings:
+                        event = booking.get("calendly_event") or booking.get("event_uuid") or ""
+                        if event:
+                            await mem.set_appointment_call_summary(event, inter)
                 except Exception:
-                    logger.exception("Failed to attach call summary to appointment %s", event)
+                    logger.exception("Failed to persist the call summary in customer memory")
+            else:
+                logger.warning("Call ended without a phone or email, so no database customer could be created")
+
+            email_summary = (
+                f"{inter}\n\nRolling customer summary:\n{summ}"
+                f"\n\nFull transcript:\n{transcript}"
+            )
+            sent = await agent._send_call_summary(email_summary)
+            logger.info(
+                "End-of-call lead finalization: customer_id=%s team_email_sent=%s",
+                cid,
+                bool(sent.get("team")),
+            )
         except Exception:
             logger.exception("Failed to save conversation memory on shutdown")
 

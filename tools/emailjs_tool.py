@@ -82,7 +82,8 @@ async def send_call_summary(
     reference_id: str = "",
 ) -> dict[str, bool]:
     if not configured():
-        return {"team": False}
+        logger.error("EmailJS call-summary email is not configured")
+        return {"ok": False, "team": False, "error": "EmailJS is not configured"}
     cfg = _config()
     team_params = {
         "to_email": cfg["team_recipient"],
@@ -97,7 +98,7 @@ async def send_call_summary(
         "conversation_summary": conversation_summary or "No summary captured.",
     }
     ok = await _send(cfg["team_template"], team_params)
-    return {"team": ok}
+    return {"ok": ok, "team": ok}
 
 
 async def send_confirmation_and_team(
