@@ -95,11 +95,13 @@ class DefaultAgent(Agent):
         call_phone: str = "",
         channel: str = "voice",
     ) -> None:
-        instructions = prompts.build_agent_instructions(caller_context)
+        # Website visitors get the dedicated Flowcheq web instructions. The
+        # phone profile (clinic, weather, payments) is never mixed into a web
+        # call, so the two channels cannot contaminate each other.
         if channel == "web":
-            # Website visitors get the Flowcheq qualification and demo booking
-            # flow instead of the phone/clinic flow.
-            instructions = instructions + "\n\n" + prompts.FLOWCHEQ_WEB_FLOW
+            instructions = prompts.build_web_agent_instructions()
+        else:
+            instructions = prompts.build_agent_instructions(caller_context)
         super().__init__(instructions=instructions)
         self.customer = customer or {}
         self.bookings: list[dict] = []
@@ -914,7 +916,7 @@ class DefaultAgent(Agent):
         notes = (self.customer or {}).get("notes") or ""
         try:
             await self.session.generate_reply(
-                instructions=prompts.get_greeting_instructions(name, summary, notes),
+                instructions=prompts.get_greeting_instructions(name, summary, notes, for_web=self.channel == "web"),
                 allow_interruptions=True,
             )
         except Exception:
