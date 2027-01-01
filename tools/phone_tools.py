@@ -584,7 +584,7 @@ async def after_hours_greeting(ctx: Any) -> dict:
     try:
         from zoneinfo import ZoneInfo
 
-        tz = os.environ.get("DEFAULT_TIMEZONE", "Africa/Lagos")
+        tz = os.environ.get("DEFAULT_TIMEZONE", "Asia/Dubai")
         now = datetime.now(timezone.utc).astimezone(ZoneInfo(tz))
         hour = now.hour
         business_name = os.environ.get("BUSINESS_NAME", "Flowcheq")
@@ -919,8 +919,9 @@ async def escalate(
             logger.info("Escalation: %s", escalation_message)
 
         # TODO: route to the correct internal team based on category.
-        # billing_dispute → billing team
-        # medical_symptom → on-call clinician
+        # billing_dispute → finance team
+        # proposal_request → sales team
+        # technical_question → engineering team
         # legal_question → legal team
         # complaint → customer success
         # data_request → data privacy officer

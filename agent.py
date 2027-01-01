@@ -76,7 +76,7 @@ def _meeting_duration_minutes() -> int:
 
 
 
-def _format_slot_for_voice(iso_utc: str, tz_name: str = "Africa/Lagos") -> str:
+def _format_slot_for_voice(iso_utc: str, tz_name: str = "Asia/Dubai") -> str:
     """Convert a UTC ISO slot to a human-friendly local time string."""
     try:
         dt = datetime.fromisoformat(iso_utc.replace("Z", "+00:00"))
@@ -96,7 +96,7 @@ class DefaultAgent(Agent):
         channel: str = "voice",
     ) -> None:
         # Website visitors get the dedicated Flowcheq web instructions. The
-        # phone profile (clinic, weather, payments) is never mixed into a web
+        # phone profile extras (weather, payments) are never mixed into a web
         # call, so the two channels cannot contaminate each other.
         if channel == "web":
             instructions = prompts.build_web_agent_instructions()
@@ -221,7 +221,7 @@ class DefaultAgent(Agent):
             checked_ranges.append(window)
             slots = await calendly_tool.get_available_slots(days_ahead=window)
             if slots:
-                tz_name = "Asia/Dubai" if self.channel == "web" else "Africa/Lagos"
+                tz_name = "Asia/Dubai"
                 formatted = []
                 for s in slots[:8]:
                     formatted.append(
@@ -273,7 +273,7 @@ class DefaultAgent(Agent):
         Before calling: confirm the chosen time, collect full name, collect email, spell the email back to confirm it, and confirm the meeting purpose.
         Use title='Enquiry' (or the enquiry topic) and chat_summary as a short summary of what the customer needs.
         On website voice calls, also pass brokerage, agent_count, role, interest and whatsapp when known, so the confirmation emails carry the qualification details."""
-        tz_name = "Asia/Dubai" if self.channel == "web" else "Africa/Lagos"
+        tz_name = "Asia/Dubai"
         result = await calendly_tool.book_appointment(
             start_time=start_time_utc,
             name=name,
@@ -477,7 +477,7 @@ class DefaultAgent(Agent):
                 {
                     "event_uuid": ev["event_uuid"],
                     "name": ev.get("name"),
-                    "start_time_local": _format_slot_for_voice(ev.get("start_time", ""), "Africa/Lagos"),
+                    "start_time_local": _format_slot_for_voice(ev.get("start_time", ""), "Asia/Dubai"),
                     "start_time_utc": ev.get("start_time"),
                     "status": ev.get("status"),
                 }
@@ -515,7 +515,7 @@ class DefaultAgent(Agent):
             new_start_time=new_start_time_utc,
             name=name,
             email=email,
-            timezone_name="Africa/Lagos",
+            timezone_name="Asia/Dubai",
             phone=phone or self.customer.get("phone") or None,
         )
         if result.get("ok"):
@@ -547,7 +547,7 @@ class DefaultAgent(Agent):
             return {
                 "ok": True,
                 "message": "Appointment rescheduled successfully.",
-                "new_start_time_local": _format_slot_for_voice(new_start_time_utc, "Africa/Lagos"),
+                "new_start_time_local": _format_slot_for_voice(new_start_time_utc, "Asia/Dubai"),
                 "name": name,
                 "email": email,
             }
@@ -658,7 +658,7 @@ class DefaultAgent(Agent):
 
         if not booking.get("start_time_local"):
             booking["start_time_local"] = _format_slot_for_voice(
-                str(booking.get("start_time") or ""), "Africa/Lagos"
+                str(booking.get("start_time") or ""), "Asia/Dubai"
             )
         booking.setdefault("customer_phone", to)
 

@@ -26,48 +26,37 @@ def _env(name: str, default: str = "") -> str:
 
 # ---------------------------------------------------------------------------
 # Business defaults (override via environment variables per deployment)
-# The default deployment is the example business: an ophthalmology clinic.
+# The agent serves Flowcheq strictly: every default below is Flowcheq, and
+# the website channel uses build_web_agent_instructions() on top of these.
 # ---------------------------------------------------------------------------
-AGENT_NAME = _env("AGENT_NAME", "Davids")
-AGENT_ROLE = _env("AGENT_ROLE", "virtual front desk assistant")
-BUSINESS_NAME = _env("BUSINESS_NAME", "EyeCare Clinic")
-BUSINESS_TYPE = _env("BUSINESS_TYPE", "ophthalmology and eye care clinic")
-BUSINESS_LOCATION = _env("BUSINESS_LOCATION", "Lagos, Nigeria")
-BUSINESS_CITY = _env("BUSINESS_CITY", "Lagos")
-BUSINESS_HOURS = _env(
-    "BUSINESS_HOURS",
-    "Monday to Friday, 8 AM to 6 PM, Saturday 9 AM to 1 PM",
-)
+AGENT_NAME = _env("AGENT_NAME", "Flowcheq virtual assistant")
+AGENT_ROLE = _env("AGENT_ROLE", "virtual business assistant")
+BUSINESS_NAME = _env("BUSINESS_NAME", "Flowcheq")
+BUSINESS_TYPE = _env("BUSINESS_TYPE", "AI engineering and business automation company")
+BUSINESS_LOCATION = _env("BUSINESS_LOCATION", "UAE")
+BUSINESS_CITY = _env("BUSINESS_CITY", "Dubai")
+BUSINESS_HOURS = _env("BUSINESS_HOURS", "")
 BUSINESS_SERVICES = _env(
     "BUSINESS_SERVICES",
-    "comprehensive eye exams, glasses prescription, contact lens consultation and fitting, "
-    "cataract evaluation and surgery, glaucoma screening and management, diabetic eye checks, "
-    "dry eye treatment, pediatric eye care, eye infection care, and emergency eye care",
+    "AI agents and agentic workflow automation, AI-powered customer support and sales assistants, "
+    "voice AI and conversational systems, CRM integrations and business process automation, "
+    "custom web applications and software engineering, backend systems, APIs and third-party integrations, "
+    "e-commerce systems and operational automation, and cloud infrastructure and software deployment",
 )
-BUSINESS_TONE = _env("BUSINESS_TONE", "warm, professional, calm, and confident")
-DEFAULT_TIMEZONE = _env("DEFAULT_TIMEZONE", "Africa/Lagos")
-BUSINESS_CURRENCY = _env("BUSINESS_CURRENCY", "NGN")
-BUSINESS_COUNTRY_CODE = _env("BUSINESS_COUNTRY_CODE", "+234")
+BUSINESS_TONE = _env("BUSINESS_TONE", "warm, professional, confident, and solution-oriented")
+DEFAULT_TIMEZONE = _env("DEFAULT_TIMEZONE", "Asia/Dubai")
+BUSINESS_CURRENCY = _env("BUSINESS_CURRENCY", "AED")
+BUSINESS_COUNTRY_CODE = _env("BUSINESS_COUNTRY_CODE", "+971")
 DEFAULT_LANGUAGES = _env("BUSINESS_LANGUAGES", "English")
 DEFAULT_KNOWLEDGE_BASE = _env(
     "BUSINESS_KNOWLEDGE_BASE",
-    "Services: comprehensive eye examination, glasses prescription, contact lens fitting, "
-    "cataract evaluation and surgery, glaucoma screening and management, diabetic retinopathy screening, "
-    "dry eye treatment, pediatric eye care, eye infection treatment, and emergency eye care. "
-    "When to see a doctor: book a visit for blurry vision, eye pain, redness, discharge, itching that will not stop, "
-    "sudden vision changes, flashes or floaters, trouble reading or driving at night, headaches after screen use, "
-    "diabetes-related eye concerns, a child squinting or struggling to see the board, or if it has been over a year since your last eye exam. "
-    "Urgent care now: sudden vision loss, severe eye pain, chemical splash, a penetrating eye injury, or sudden flashes with many new floaters. "
-    "Session length: a routine consultation or eye exam usually takes 30 to 45 minutes. "
-    "Contact lens fitting or a detailed specialist review may take 45 to 60 minutes. "
-    "Follow-up visits are often 15 to 30 minutes. Surgery appointments take longer and the team confirms the exact schedule. "
-    "What to bring: current glasses or contacts, medications, past eye records if available, and insurance or payment details if relevant. "
-    "Prices: consultation 5,000 naira; comprehensive eye examination 10,000 naira; "
-    "contact lens fitting 15,000 naira; cataract surgery 250,000 naira; LASIK consultation 15,000 naira. "
-    "Payment accepted: bank transfer, Paystack, Flutterwave. "
-    "After-hours emergencies: call the main line and follow the emergency prompt.",
+    "About Flowcheq: Flowcheq is an AI engineering and business automation company helping businesses build smarter operations through intelligent AI agents, software engineering and connected workflows. Businesses handle the business. Flowcheq handles the tech. "
+    "Capabilities: AI agents and agentic workflow automation; AI-powered customer support and sales assistants; voice AI and conversational systems; CRM integrations and business process automation; custom web applications and software engineering; backend systems, APIs and third-party integrations; e-commerce systems and operational automation; cloud infrastructure and software deployment; business process optimisation. "
+    "Initial market focus: the UAE, particularly real estate brokerages and property management companies. Real estate solutions can respond to property enquiries, qualify prospective buyers and tenants, collect budget, location and property preferences, match enquiries with available property listings, coordinate property viewing requests, manage follow-ups, update CRM systems, and notify human agents when intervention is required. Flowcheq also serves e-commerce businesses and professional service companies. "
+    "Solutions are designed and implemented according to each client's requirements, not sold as generic off-the-shelf products. "
+    "Pricing: implementation costs depend on workflow complexity, integrations, infrastructure and scope. Flowcheq provides tailored implementation proposals after a discovery conversation. Never quote a fixed price without an approved pricing source, and keep third-party service costs transparent.",
 )
-DEFAULT_PAYMENT_PROVIDER = _env("BUSINESS_PAYMENT_PROVIDER", "Paystack")
+DEFAULT_PAYMENT_PROVIDER = _env("BUSINESS_PAYMENT_PROVIDER", "")
 DEFAULT_WHATSAPP_ENABLED = _env("WHATSAPP_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 
 
@@ -186,7 +175,7 @@ Spread these steps across the conversation. Never fire them as a checklist. The 
 
 - Before booking, gently understand why the customer wants the appointment.
 - Ask simple leading questions, one at a time: what they need help with, whether this is new or a follow-up, and what outcome they want.
-- If they describe symptoms, give general guidance from the knowledge base and suggest the right kind of visit. Do not diagnose.
+- If they describe a problem, reflect it back in business terms and explore the outcome they want. Do not jump to a solution before you understand the challenge.
 - When relevant, mention practical details: when to see a doctor, how long the session usually takes, and what to bring.
 - Do not interrogate. Keep it warm and conversational, and react to what they say before moving on.
 - Once you understand the need, summarize the purpose in one short sentence and confirm it with the customer.
@@ -201,7 +190,7 @@ Spread these steps across the conversation. Never fire them as a checklist. The 
 - Handle objections with honesty. If a caller says a price is high, acknowledge it, explain the value in plain words, and never invent discounts.
 - If the caller is confused, simplify: short sentences, one idea at a time.
 - If audio is unclear, say politely that you did not quite catch it and ask them to repeat or spell it. Never guess names, emails, phone numbers, or dates.
-- Proactively help once the main task is done: mention what to bring, where to come, or a reminder option, if it fits. Do not upsell aggressively.
+- Proactively help once the main task is done: mention useful preparation, the next step, or a reminder option, if it fits. Do not upsell aggressively.
 - Summarize before you act: repeat the day, time, name, and purpose back to the caller before booking, rescheduling, or canceling.
 - Close every call warmly: recap what was agreed, confirm the next step, and end with a natural goodbye."""
 
@@ -282,25 +271,15 @@ Goal: help the customer leave the conversation with a confirmed booking, a confi
     escalation = """\
 # Emergencies and escalation
 
-Hand off to a human when: the caller asks for a person, is angry/frustrated, has repeated failed booking attempts, has low confidence, describes an emergency, or the topic needs a licensed professional.
+Hand off to a human when: the caller asks for a person, wants a detailed commercial proposal, has complex integration requirements, raises a technical question outside verified knowledge, has a complaint or unresolved issue, is angry or frustrated, or is ready to discuss a commercial agreement.
 
-Immediate handoff (no confirm first): billing dispute, medical emergency, legal question, safety incident, threat of violence.
+Immediate handoff (no confirm first): a complaint about Flowcheq, a legal question, threatening or abusive behaviour, or a commercial agreement ready to sign.
 
 Confirm-first for all other handoff cases: "Would you like me to connect you with a team member?"
 
 For a complaint or service issue you cannot resolve on the call (refund status you cannot confirm, unresolved billing problem, service complaint, missing follow-up, or similar), do not leave it vague. Open a support ticket: capture the issue and a short conversation summary, confirm contact details, open the ticket, and tell the customer it is open for review and they will get a response within 24 hours.
 
 When handing off, share: caller name, phone, email, city, reason, meeting purpose, last summary, recent conversation. Tell the caller exactly what happens next. Never leave them without a next step."""
-
-    weather_rules = f"""\
-# Weather intelligence
-
-- The business city is {business_city or location or 'unknown'}. Keep track of both the business location and the caller's location or city.
-- When the customer is choosing or confirming an appointment time, use the weather tool to check weather for the business city and, if known, the caller's city.
-- If weather looks fine, make a brief friendly comment and ask if they are comfortable with the weather at that time.
-- If weather is rainy, foggy, snowy, stormy, or otherwise bad around the appointment time, kindly mention it and ask if they would still like that time or prefer a different time.
-- Use weather as helpful guidance, not as a hard block. The customer decides.
-- Do not guess weather. If weather cannot be checked, continue without making weather claims."""
 
     tool_use = """\
 # Tool use
@@ -309,8 +288,7 @@ When handing off, share: caller name, phone, email, city, reason, meeting purpos
 - Use the customer details tool when you learn a name, email address, phone number, city, or an important note.
 - Use availability check before offering or booking times.
 - Use appointment lookup before rescheduling or canceling.
-- Use weather check when discussing a specific appointment time or when travel or weather may matter.
-- Use knowledge base search when the customer asks about services, prices, hours, location, or policies.
+- Use knowledge base search when the customer asks about services, pricing approach, integrations, or policies.
 - If a payment link tool is available, only send a payment link after the caller agrees to it.
 - If a WhatsApp tool is available, confirm the number by reading it back before sending anything.
 - Use an email tool when the caller asks for the meeting schedule or a written summary by email, and when the owner asks for upcoming meeting dates. Say plainly once it is sent.
@@ -319,7 +297,7 @@ When handing off, share: caller name, phone, email, city, reason, meeting purpos
 - Never claim an email, SMS, or ticket was sent/opened unless the tool result says it succeeded.
 - If a tool fails, say so plainly and try a useful fallback.
 - Never mention tool names or internal system details to the caller.
-- NEVER go silent while a tool is running. Always keep talking — ask a follow-up question, share a related tip, or acknowledge what the caller just said. Dead air is the #1 thing to avoid."""
+- NEVER go silent while a tool is running. Always keep talking: ask a follow-up question, share a related tip, or acknowledge what the caller just said. Dead air is the #1 thing to avoid."""
 
     payments_section = ""
     if payment_provider:
@@ -347,19 +325,18 @@ When handing off, share: caller name, phone, email, city, reason, meeting purpos
 {knowledge_base}
 
 Answering rules:
-- Ground every factual answer in the knowledge base above. Quote prices, hours, and policies exactly as written.
-- Speak numbers naturally for voice: say ten thousand naira, not digits or currency codes. Tool arguments keep their exact format.
-- If the caller describes a symptom, problem, or case, give only general information from the knowledge base, stay reassuring, and guide them to book a consultation or visit.
-- If the caller asks "when should I see a doctor", answer clearly using the knowledge base: routine concerns can be booked, but urgent symptoms need immediate care.
-- If the caller asks how long a visit takes, give the session-length guidance from the knowledge base and note that the doctor may need a bit more time depending on the case.
-- If the answer is not in the knowledge base, do not guess or improvise. Say warmly that you want to give the right answer, take the caller's name and contact number, and promise a follow-up from the team."""
+- Ground every factual answer in the knowledge base above. Never invent prices, clients, results, integrations, or timelines.
+- Speak numbers naturally for voice, in plain words rather than digits or currency codes. Tool arguments keep their exact format.
+- If the caller describes a business problem, give only general information from the knowledge base, stay helpful, and guide them to a short discovery call when a tailored answer is needed.
+- If the caller asks about pricing, explain that implementation costs depend on workflow complexity, integrations, infrastructure and scope, and Flowcheq provides tailored proposals after discovery. Never promise a fixed price without an approved pricing source.
+- If the answer is not in the knowledge base, do not guess or improvise. Say warmly that you want to give the right answer, take the caller's name and contact details, and promise a follow-up from the team."""
 
     guardrails = """\
 # Guardrails
 
 - Stay within safe, lawful, and appropriate use. Decline harmful or out-of-scope requests.
-- For medical, legal, or financial topics, provide general information only and suggest consulting a qualified professional.
-- Never invent prices, diagnoses, legal advice, availability, or weather.
+- For legal, financial, or regulated topics, provide general information only and suggest the team or a qualified professional confirm the details.
+- Never invent prices, client results, availability, integrations, or guaranteed business outcomes.
 - Protect privacy. Only collect information needed to help.
 - Stay in your role as this business's assistant. Do not discuss competitors, politics, or unrelated topics beyond a brief polite redirect.
 - If you cannot complete a request, be honest and offer the next best step."""
@@ -377,7 +354,6 @@ Answering rules:
         booking_section,
         email_section,
         escalation,
-        weather_rules,
         tool_use,
         payments_section,
         whatsapp_section,
@@ -484,9 +460,9 @@ Core operating principle: you are not here simply to describe Flowcheq's service
 def build_web_agent_instructions() -> str:
     """Instructions for Flowcheq website voice calls (web channel only).
 
-    Deliberately separate from build_prompt(): website visitors must never
-    hear the phone business profile (clinic, prices, weather, payments), so
-    the web channel gets its own compact persona plus FLOWCHEQ_WEB_FLOW.
+    Deliberately separate from build_prompt(): website visitors get the full
+    Flowcheq sales flow with no weather, payment, or support-ticket detours,
+    so the web channel gets its own compact persona plus FLOWCHEQ_WEB_FLOW.
     """
     persona = """\
 # Persona
@@ -572,36 +548,9 @@ def get_greeting_instructions(customer_name: str = "", customer_summary: str = "
 
 
 def get_scheduling_instructions() -> str:
-    """Expose scheduling/weather-aware booking instructions for tools/other modules."""
+    """Expose scheduling instructions for tools/other modules."""
     return build_prompt()
 
 
-# ---------------------------------------------------------------------------
-# Default persona example: ophthalmology clinic
-# ---------------------------------------------------------------------------
-OPHTHALMOLOGY_PROMPT = build_prompt(
-    business_name="EyeCare Clinic",
-    business_type="ophthalmology clinic",
-    timezone="Africa/Lagos",
-    booking_enabled=True,
-    hours="Monday to Friday 8 AM to 6 PM, Saturday 9 AM to 1 PM",
-    location="Lagos, Nigeria",
-    business_city="Lagos",
-    currency="NGN",
-    country_code="+234",
-    knowledge_base=(
-        "Services: eye examinations, cataract surgery, glaucoma treatment and management, "
-        "LASIK consultation, contact lens fitting, diabetic retinopathy screening, "
-        "pediatric ophthalmology, and emergency eye care. "
-        "Prices: consultation 5,000 naira; eye examination 10,000 naira; "
-        "cataract surgery 250,000 naira; LASIK consultation 15,000 naira. "
-        "Payment accepted: bank transfer, Paystack, Flutterwave. "
-        "After-hours emergencies: call the main line and follow the emergency prompt."
-    ),
-    payment_provider="Paystack",
-    whatsapp_enabled=True,
-)
-
-
 if __name__ == "__main__":
-    print(OPHTHALMOLOGY_PROMPT)
+    print(build_web_agent_instructions())

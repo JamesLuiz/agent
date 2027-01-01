@@ -52,7 +52,7 @@ load_dotenv(_ROOT / ".env.local", override=False)
 logger = logging.getLogger("flowcheq-email")
 
 BREVO_URL = "https://api.brevo.com/v3/smtp/email"
-DEFAULT_TIMEZONE = (os.environ.get("DEFAULT_TIMEZONE") or "Africa/Lagos").strip()
+DEFAULT_TIMEZONE = (os.environ.get("DEFAULT_TIMEZONE") or "Asia/Dubai").strip()
 DEFAULT_DURATION_MINUTES = 45
 
 # Calendly-ish palette

@@ -272,7 +272,7 @@ async def book_appointment(
     start_time: str,
     name: str,
     email: str,
-    timezone_name: str = "Africa/Lagos",
+    timezone_name: str = "Asia/Dubai",
     phone: str | None = None,
     event_type: str | None = None,
     location_kind: str | None = None,
@@ -287,7 +287,7 @@ async def book_appointment(
     start_time = _s(start_time)
     name = _s(name)
     email = _s(email)
-    timezone_name = _s(timezone_name) or "Africa/Lagos"
+    timezone_name = _s(timezone_name) or "Asia/Dubai"
     phone_s = _s(phone)
     event_type_uri = _s(event_type) or _event_type()
     location_kind = _s(location_kind) or None
@@ -489,7 +489,7 @@ async def reschedule_appointment(
     new_start_time: str,
     name: str,
     email: str,
-    timezone_name: str = "Africa/Lagos",
+    timezone_name: str = "Asia/Dubai",
     phone: str | None = None,
     event_type: str | None = None,
     reason: str = "Rescheduled by customer",
@@ -503,7 +503,7 @@ async def reschedule_appointment(
     new_start_time = _s(new_start_time)
     name = _s(name)
     email = _s(email)
-    timezone_name = _s(timezone_name) or "Africa/Lagos"
+    timezone_name = _s(timezone_name) or "Asia/Dubai"
     phone = _s(phone) or None
     event_type = _s(event_type) or None
     reason = _s(reason) or "Rescheduled by customer"

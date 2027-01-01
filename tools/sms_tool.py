@@ -52,8 +52,9 @@ def _normalize_phone(phone: str) -> str:
         # Assume Nigerian local number when no country code is supplied.
         if raw.startswith("0"):
             raw = "+234" + raw[1:]
-        elif len(raw) == 10:
-            raw = "+234" + raw
+        elif len(raw) == 10 and raw.startswith("0"):
+            # UAE local format 05x... becomes +9715x...
+            raw = "+971" + raw[1:]
         else:
             raw = "+" + raw
     return raw
@@ -63,8 +64,8 @@ def build_booking_sms(appointment: dict) -> str:
     name = _s(appointment.get("customer_name") or appointment.get("name")) or "there"
     title = _s(appointment.get("title")) or "Appointment"
     when = _s(appointment.get("start_time_local")) or _s(appointment.get("start_time")) or "scheduled time"
-    business = _env("BUSINESS_NAME") or "EyeCare Clinic"
-    location = _env("BUSINESS_LOCATION") or "our clinic"
+    business = _env("BUSINESS_NAME") or "Flowcheq"
+    location = _env("BUSINESS_LOCATION") or "online"
     lines = [
         f"{business}: booking confirmed for {name}.",
         f"{title} - {when}.",
