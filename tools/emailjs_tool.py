@@ -1,0 +1,95 @@
+"""EmailJS REST delivery mirroring Dubai-estate server/emailjs.ts.
+
+Uses the same templates (EMAILJS_TEMPLATE_ID_TEAM / _CONFIRM) and env contract.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+from dotenv import load_dotenv
+
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+load_dotenv(_ROOT / ".env")
+load_dotenv(_ROOT / ".env.local", override=False)
+
+DEFAULT_API_URL = "https://api.emailjs.com/api/v1.0/email/send"
+MIN_GAP = 1.1
+
+
+def _env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+def configured() -> bool:
+    return all(_env(n) for n in (
+        "EMAILJS_SERVICE_ID", "EMAILJS_PUBLIC_KEY", "EMAILJS_PRIVATE_KEY",
+        "EMAILJS_TEMPLATE_ID_TEAM", "EMAILJS_TEMPLATE_ID_CONFIRM",
+        "CONTACT_RECIPIENT_EMAIL",
+    ))
+
+
+def _config() -> dict[str, str]:
+    return {
+        "service_id": _env("EMAILJS_SERVICE_ID"),
+        "public_key": _env("EMAILJS_PUBLIC_KEY"),
+        "private_key": _env("EMAILJS_PRIVATE_KEY"),
+        "team_template": _env("EMAILJS_TEMPLATE_ID_TEAM"),
+        "confirm_template": _env("EMAILJS_TEMPLATE_ID_CONFIRM"),
+        "team_recipient": _env("CONTACT_RECIPIENT_EMAIL"),
+        "api_url": _env("EMAILJS_API_URL") or DEFAULT_API_URL,
+    }
+
+
+async def _send(template_id: str, params: dict[str, Any]) -> bool:
+    cfg = _config()
+    payload = {
+        "service_id": cfg["service_id"],
+        "template_id": template_id,
+        "user_id": cfg["public_key"],
+        "accessToken": cfg["private_key"],
+        "template_params": params,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.post(cfg["api_url"], json=payload)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+async def send_confirmation_and_team(
+    full_name: str,
+    work_email: str,
+    reference_id: str,
+    meeting_time_utc: str = "",
+) -> dict[str, bool]:
+    if not configured():
+        return {"team": False, "confirm": False}
+    cfg = _config()
+    team_params = {
+        "to_email": cfg["team_recipient"],
+        "reply_to": work_email,
+        "full_name": full_name,
+        "work_email": work_email,
+        "reference_id": reference_id,
+        "meeting_time": meeting_time_utc,
+    }
+    confirm_params = {
+        "to_email": work_email,
+        "reply_to": cfg["team_recipient"],
+        "full_name": full_name,
+        "reference_id": reference_id,
+        "meeting_time": meeting_time_utc,
+    }
+    team_ok = await _send(cfg["team_template"], team_params)
+    await asyncio.sleep(MIN_GAP)
+    confirm_ok = await _send(cfg["confirm_template"], confirm_params)
+    return {"team": team_ok, "confirm": confirm_ok}

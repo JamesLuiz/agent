@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import logging
 import os
 from datetime import datetime
@@ -1023,7 +1023,7 @@ async def entrypoint(ctx: JobContext):
         llm=google.realtime.RealtimeModel(
             model=REALTIME_MODEL,
             voice=REALTIME_VOICE,
-            temperature=0.7,
+            temperature=0.6,
         ),
         # Calm but responsive: wait just long enough for a finished thought,
         # ignore tiny noises as interruptions, and start the reply early.

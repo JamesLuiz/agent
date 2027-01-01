@@ -102,6 +102,8 @@ def _provider() -> str:
     explicit = _env("EMAIL_PROVIDER").lower()
     if explicit:
         return "smtp" if explicit == "postal" else explicit
+    if _env("EMAILJS_SERVICE_ID") and _env("EMAILJS_PRIVATE_KEY"):
+        return "emailjs"
     if _env("BREVO_API_KEY"):
         return "brevo"
     if _env("SMTP_HOST"):
@@ -112,6 +114,8 @@ def _provider() -> str:
 def email_configured() -> bool:
     """True when enough provider credentials exist to attempt a send."""
     provider = _provider()
+    if provider == "emailjs":
+        return bool(_env("EMAILJS_SERVICE_ID") and _env("EMAILJS_PRIVATE_KEY") and _env("EMAILJS_TEMPLATE_ID_TEAM") and _env("EMAILJS_TEMPLATE_ID_CONFIRM"))
     if provider == "brevo":
         return bool(_env("BREVO_API_KEY"))
     if provider == "smtp":
@@ -1055,6 +1059,18 @@ async def notify_booking(appointment: dict, *, include_customer: bool | None = N
             text_body,
         )
 
+    # EmailJS (default provider): send confirmation + team ticket after booking
+    if _provider() == "emailjs":
+        try:
+            from tools import emailjs_tool
+            ej = await emailjs_tool.send_confirmation_and_team(
+                view["customer_name"], view["customer_email"],
+                str(appointment.get("id") or appointment.get("event_uuid") or ""),
+                str(appointment.get("start") or ""),
+            )
+            results["emailjs"] = ej
+        except Exception:
+            results["emailjs"] = {"team": False, "confirm": False}
     return {"ok": any(r.get("ok") for r in results.values()), "results": results}
 
 
