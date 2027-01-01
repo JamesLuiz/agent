@@ -918,6 +918,38 @@ class DefaultAgent(Agent):
         }
 
     @function_tool
+    async def send_lead_email(
+        self,
+        context: RunContext,
+        full_name: str,
+        work_email: str,
+        meeting_time_utc: str = "",
+        reference_id: str = "",
+    ) -> dict:
+        """Send a confirmation email to the customer and a team ticket to the
+        Flowcheq inbox via EmailJS. Use this for every lead, whether or not a
+        meeting was booked, so the team always receives the contact details."""
+        try:
+            sent = await emailjs_tool.send_confirmation_and_team(
+                full_name=full_name,
+                work_email=work_email,
+                reference_id=reference_id or meeting_time_utc or "lead",
+                meeting_time_utc=meeting_time_utc,
+            )
+        except Exception as e:
+            logger.exception("send_lead_email failed")
+            return {"ok": False, "message": "Could not send the email right now.", "error": str(e)[:200]}
+        if sent.get("team") or sent.get("confirm"):
+            self._flowcheq_email_sent = True
+            return {
+                "ok": True,
+                "message": "Confirmation email and team ticket sent.",
+                "team_sent": bool(sent.get("team")),
+                "confirm_sent": bool(sent.get("confirm")),
+            }
+        return {"ok": False, "message": "Email delivery failed.", "detail": sent}
+
+    @function_tool
     async def open_support_ticket(
         self,
         context: RunContext,
