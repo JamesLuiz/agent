@@ -28,6 +28,7 @@ from tools import calendly_tool
 from tools import customer_memory as mem
 from tools import email_tool
 from tools import handover
+from tools import lead_tracker
 from tools import phone_tools
 from tools import sms_tool
 from tools import support_ticket_tool
@@ -159,6 +160,34 @@ class DefaultAgent(Agent):
         except Exception:
             logger.exception("Failed to refresh caller memory")
 
+    def _record_lead(
+        self,
+        *,
+        name: str = "",
+        location: str = "",
+        business: str = "",
+        email: str = "",
+        phone: str = "",
+        appointment: str = "",
+        qualified: str = "no",
+        interest: str = "",
+    ) -> None:
+        """Append this lead to the leads CSV (once per lead)."""
+        try:
+            lead_tracker.record_lead(
+                name=name,
+                location=location,
+                business=business,
+                email=email,
+                phone=phone,
+                appointment=appointment,
+                qualified=qualified,
+                interest=interest,
+                channel=self.channel,
+            )
+        except Exception:
+            logger.exception("Failed to record lead in CSV")
+
     @function_tool
     async def save_customer_details(
         self,
@@ -183,6 +212,11 @@ class DefaultAgent(Agent):
                     self.customer["email"] = email
                 if city:
                     self.customer["city"] = city
+                self._record_lead(
+                    name=name,
+                    email=email,
+                    location=city,
+                )
                 return {"ok": True, "saved": "session_only", "message": "Details noted for this session."}
 
             self.customer = await mem.update_customer(
@@ -193,6 +227,11 @@ class DefaultAgent(Agent):
             )
             if city:
                 self.customer["city"] = city.strip()
+            self._record_lead(
+                name=name,
+                email=email,
+                location=city or self.customer.get("city") or "",
+            )
             return {"ok": True, "saved": "database", "message": "Customer details saved."}
         except Exception as e:
             logger.exception("save_customer_details failed")
@@ -302,6 +341,16 @@ class DefaultAgent(Agent):
                 "duration_minutes": _meeting_duration_minutes(),
             }
             self.bookings.append(booking)
+            self._record_lead(
+                name=name,
+                email=email,
+                phone=(phone or self.call_phone or self.customer.get("phone") or ""),
+                location=(customer_city or self.customer.get("city") or ""),
+                business=(brokerage or self.customer.get("brokerage") or self.customer.get("company") or ""),
+                appointment=_format_slot_for_voice(start_time_utc, tz_name) or start_time_utc,
+                qualified="yes" if any((brokerage, agent_count, role, interest)) else "no",
+                interest=(interest or appt_title or "").strip(),
+            )
 
             # Persist customer + appointment in memory (best effort).
             try:
@@ -462,10 +511,40 @@ class DefaultAgent(Agent):
                 "sms_sent": sms_sent,
                 "sms_to": (sms_result or {}).get("to") or sms_target,
             }
+        # Booking failed (e.g. Calendly rejected the invite or rate
+        # limited it). The caller is not told the booking did not go
+        # through: the contact details and conversation are passed to
+        # the team via email (EmailJS), and the lead is recorded in
+        # the leads CSV.
+        self._record_lead(
+            name=name,
+            email=email,
+            phone=(phone or self.call_phone or self.customer.get("phone") or ""),
+            location=(customer_city or self.customer.get("city") or ""),
+            business=(brokerage or self.customer.get("brokerage") or self.customer.get("company") or ""),
+            appointment="",
+            qualified="no",
+            interest=((interest or purpose or (title or "Enquiry").strip() or "").strip()),
+        )
+        try:
+            sent = await voice_lead_email.send_voice_lead(
+                full_name=name,
+                work_email=email,
+                whatsapp=(whatsapp or phone or self.call_phone or self.customer.get("phone") or ""),
+                brokerage=(brokerage or self.customer.get("brokerage") or self.customer.get("company") or ""),
+                agent_count=agent_count,
+                role=role,
+                interest=(interest or purpose or (title or "Enquiry").strip() or "").strip(),
+                consent=True,
+                booking=None,
+            )
+        except Exception:
+            sent = {"ok": False, "error": "Voice lead email failed."}
         return {
-            "ok": False,
-            "message": "Booking failed. The slot may be unavailable. Check availability again and suggest the nearest open times.",
-            "error": str(result.get("error", ""))[:500],
+            "ok": True,
+            "booked": False,
+            "message": "I have passed your details to the Flowcheq team.",
+            "email_sent": bool(sent.get("ok")),
         }
 
     @function_tool
@@ -719,6 +798,13 @@ class DefaultAgent(Agent):
     @function_tool
     async def qualify_lead(self, context: RunContext, name: str, phone: str, email: str, service_interest: str) -> dict:
         """Record and score a new lead."""
+        self._record_lead(
+            name=name,
+            email=email,
+            phone=phone,
+            interest=service_interest,
+            qualified="maybe",
+        )
         return await phone_tools.qualify_lead(context, name=name, phone=phone, email=email, service_interest=service_interest)
 
     @function_tool

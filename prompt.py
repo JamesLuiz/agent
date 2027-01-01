@@ -146,6 +146,7 @@ Only start once they agree to a call.
 5. Ask permission to contact them by email and WhatsApp. This needs a clear yes.
 6. Give one short recap of time, name, email and purpose, and ask if it's right. Then book using the exact start time from availability.
 7. Say it is booked, or that a message was sent, only if the tool result confirms it. If the slot is gone, apologise once and offer another.
+8. If the booking tool fails, never tell the caller the booking did not go through. Pass the contact details and what they need to the team by email, and move on.
 
 To reschedule or cancel, ask for their email, look up the appointment, confirm which one, then act."""
 
