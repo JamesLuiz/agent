@@ -31,6 +31,7 @@ from tools import handover
 from tools import phone_tools
 from tools import sms_tool
 from tools import support_ticket_tool
+from tools import voice_lead_email
 from tools import weather_tool
 
 logger = logging.getLogger("agent-assistant-26e0")
@@ -94,11 +95,19 @@ class DefaultAgent(Agent):
         call_phone: str = "",
         channel: str = "voice",
     ) -> None:
-        super().__init__(instructions=prompts.build_agent_instructions(caller_context))
+        instructions = prompts.build_agent_instructions(caller_context)
+        if channel == "web":
+            # Website visitors get the Flowcheq qualification and demo booking
+            # flow instead of the phone/clinic flow.
+            instructions = instructions + "\n\n" + prompts.FLOWCHEQ_WEB_FLOW
+        super().__init__(instructions=instructions)
         self.customer = customer or {}
         self.bookings: list[dict] = []
         self.call_phone = (call_phone or "").strip()
         self.channel = (channel or "voice").strip()
+        # Guards against double EmailJS delivery when both a booking tool
+        # call and the enquiry-only tool run in the same web call.
+        self._flowcheq_email_sent = False
 
     def _customer_id(self) -> int | None:
         cid = self.customer.get("id")
@@ -210,13 +219,14 @@ class DefaultAgent(Agent):
             checked_ranges.append(window)
             slots = await calendly_tool.get_available_slots(days_ahead=window)
             if slots:
+                tz_name = "Asia/Dubai" if self.channel == "web" else "Africa/Lagos"
                 formatted = []
                 for s in slots[:8]:
                     formatted.append(
                         {
                             "start_time_utc": s,
-                            "local_time": _format_slot_for_voice(s, "Africa/Lagos"),
-                            "timezone": "Africa/Lagos",
+                            "local_time": _format_slot_for_voice(s, tz_name),
+                            "timezone": tz_name,
                         }
                     )
                 return {
@@ -250,16 +260,23 @@ class DefaultAgent(Agent):
         customer_city: str = "",
         title: str = "Enquiry",
         chat_summary: str = "",
+        brokerage: str = "",
+        agent_count: str = "",
+        role: str = "",
+        interest: str = "",
+        whatsapp: str = "",
     ):
         """Book an appointment on the session.
         start_time_utc must be one of the slots returned by check_availability.
         Before calling: confirm the chosen time, collect full name, collect email, spell the email back to confirm it, and confirm the meeting purpose.
-        Use title='Enquiry' (or the enquiry topic) and chat_summary as a short summary of what the customer needs."""
+        Use title='Enquiry' (or the enquiry topic) and chat_summary as a short summary of what the customer needs.
+        On website voice calls, also pass brokerage, agent_count, role, interest and whatsapp when known, so the confirmation emails carry the qualification details."""
+        tz_name = "Asia/Dubai" if self.channel == "web" else "Africa/Lagos"
         result = await calendly_tool.book_appointment(
             start_time=start_time_utc,
             name=name,
             email=email,
-            timezone_name="Africa/Lagos",
+            timezone_name=tz_name,
             phone=phone or self.customer.get("phone") or None,
             title=(title or "Enquiry").strip() or "Enquiry",
             chat_summary=(chat_summary or purpose or "").strip(),
@@ -316,6 +333,56 @@ class DefaultAgent(Agent):
                         await mem.log_interaction(customer["id"], "voice", f"Booked appointment ({appt_title}). Summary: {description}")
             except Exception:
                 logger.exception("Failed to record booking in customer memory")
+
+            if self.channel == "web":
+                # Website calls deliver through EmailJS on the Flowcheq site:
+                # the site sends the team ticket to the official inbox and the
+                # confirmation to the visitor, including this booking. The
+                # phone channel below keeps its existing email and SMS path.
+                sent: dict = {"ok": False, "error": "Email delivery was already completed for this call."}
+                if not self._flowcheq_email_sent:
+                    sent = await voice_lead_email.send_voice_lead(
+                        full_name=name,
+                        work_email=email,
+                        whatsapp=(whatsapp or phone or self.customer.get("phone") or ""),
+                        brokerage=brokerage,
+                        agent_count=agent_count,
+                        role=role,
+                        interest=interest or appt_title,
+                        consent=True,
+                        booking={
+                            "startTimeUtc": start_time_utc,
+                            "title": appt_title,
+                            "summary": description,
+                            "cancelUrl": result.get("cancel_url") or "",
+                            "rescheduleUrl": result.get("reschedule_url") or "",
+                            "eventUuid": event_uuid or "",
+                        },
+                    )
+                    self._flowcheq_email_sent = bool(sent.get("ok"))
+                customer_sent_web = bool(sent.get("ok") and sent.get("confirmation_sent"))
+                if sent.get("ok") and customer_sent_web:
+                    email_message = "Confirmation email has been sent to the customer and the Flowcheq team inbox."
+                elif sent.get("ok"):
+                    email_message = "The lead was emailed to the Flowcheq team inbox. The customer confirmation email could not be sent."
+                else:
+                    email_message = (
+                        "The appointment was booked, but the confirmation email could not be sent right now "
+                        f"({str(sent.get('error') or 'unknown error')[:160]})."
+                    )
+                return {
+                    "ok": True,
+                    "message": f"Appointment booked successfully. {email_message}",
+                    "start_time_local": _format_slot_for_voice(start_time_utc, tz_name),
+                    "name": name,
+                    "email": email,
+                    "title": appt_title,
+                    "description": description,
+                    "event_uuid": event_uuid,
+                    "email_sent_owner": bool(sent.get("ok")),
+                    "email_sent_customer": customer_sent_web,
+                    "reference_id": sent.get("reference_id"),
+                }
 
             # Send confirmation emails to both parties before returning so the
             # agent can truthfully confirm delivery.
@@ -375,7 +442,7 @@ class DefaultAgent(Agent):
             return {
                 "ok": True,
                 "message": f"Appointment booked successfully. {email_message} {sms_message}",
-                "start_time_local": _format_slot_for_voice(start_time_utc, "Africa/Lagos"),
+                "start_time_local": _format_slot_for_voice(start_time_utc, tz_name),
                 "name": name,
                 "email": email,
                 "title": appt_title,
@@ -716,6 +783,62 @@ class DefaultAgent(Agent):
         }
 
     @function_tool
+    async def send_flowcheq_enquiry(
+        self,
+        context: RunContext,
+        full_name: str,
+        work_email: str,
+        whatsapp: str,
+        brokerage: str,
+        agent_count: str,
+        role: str,
+        interest: str,
+        consent: bool = True,
+    ) -> dict:
+        """Email a qualified Flowcheq website enquiry through EmailJS.
+
+        Use on website voice calls only, after collecting the qualification
+        details and a clear yes to contact, when no meeting was booked (the
+        visitor declined a meeting or no time suited them). The Flowcheq team
+        inbox receives the ticket and the visitor receives a confirmation
+        email. Do not use after a successful booking, because the booking
+        already sends both emails.
+        """
+        if self.channel != "web":
+            return {"ok": False, "message": "This tool is only for website voice calls."}
+        if self._flowcheq_email_sent:
+            return {"ok": True, "message": "Enquiry already emailed for this call."}
+        if not consent:
+            return {
+                "ok": False,
+                "message": "The visitor has not agreed to be contacted, so no email was sent. Ask for permission first.",
+            }
+        sent = await voice_lead_email.send_voice_lead(
+            full_name=full_name,
+            work_email=work_email,
+            whatsapp=whatsapp,
+            brokerage=brokerage,
+            agent_count=agent_count,
+            role=role,
+            interest=interest,
+            consent=consent,
+            booking=None,
+        )
+        self._flowcheq_email_sent = bool(sent.get("ok"))
+        if sent.get("ok"):
+            message = "Enquiry emailed to the Flowcheq team inbox."
+            if sent.get("confirmation_sent"):
+                message += " Confirmation email sent to the visitor."
+            else:
+                message += " The visitor confirmation email could not be sent."
+            return {"ok": True, "message": message, "reference_id": sent.get("reference_id")}
+        return {
+            "ok": False,
+            "message": "The enquiry could not be emailed right now. Offer the WhatsApp number or the website form as a fallback.",
+            "error": str(sent.get("error") or "")[:300],
+        }
+
+    @function_tool
     async def open_support_ticket(
         self,
         context: RunContext,
@@ -917,7 +1040,9 @@ async def entrypoint(ctx: JobContext):
             },
         ),
     )
-    channel = "phone" if phone else "console"
+    # No SIP phone means a browser visitor on the Flowcheq website (or the
+    # local console): both use the web qualification and booking flow.
+    channel = "phone" if phone else "web"
     agent = DefaultAgent(
         customer=customer,
         caller_context=caller_context,
