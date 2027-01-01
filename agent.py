@@ -6,6 +6,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
+from google.genai import types as google_types
 from livekit.agents import (
     Agent,
     AgentServer,
@@ -1126,6 +1127,7 @@ async def entrypoint(ctx: JobContext):
             model=REALTIME_MODEL,
             voice=REALTIME_VOICE,
             temperature=0.6,
+            tool_behavior=google_types.Behavior.BLOCKING,
         ),
         # Calm but responsive: wait just long enough for a finished thought,
         # ignore tiny noises as interruptions, and start the reply early.
