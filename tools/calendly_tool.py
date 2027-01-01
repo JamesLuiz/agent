@@ -17,6 +17,7 @@ Notes:
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -293,6 +294,24 @@ async def book_appointment(
     location_kind = _s(location_kind) or None
     title_text = _s(title) or "Enquiry"
     summary_text = _s(chat_summary)
+
+    try:
+        available = await get_available_slots(days_ahead=60, event_type=event_type_uri)
+        if start_time not in available:
+            logger = logging.getLogger("calendly")
+            logger.error(
+                "Rejected booking because start_time is not in Calendly availability: %s",
+                start_time,
+            )
+            return {
+                "ok": False,
+                "status": 409,
+                "error": "start_time is not an available slot returned by check_availability",
+            }
+    except Exception as exc:
+        logger = logging.getLogger("calendly")
+        logger.exception("Could not validate Calendly availability before booking")
+        return {"ok": False, "status": 502, "error": str(exc)[:300]}
 
     body: dict = {
         "event_type": event_type_uri,

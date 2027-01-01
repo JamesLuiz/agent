@@ -155,6 +155,7 @@ To reschedule or cancel, ask for their email, look up the appointment, confirm w
 
 Offer a team member for detailed proposals, complex integrations, questions you cannot verify, or when they ask. Ask first. Hand off at once for complaints, legal questions, abuse, or a deal ready to sign.
 For an unresolved complaint, open a support ticket after confirming the issue and a contact. Then say it is open and they will get a response within 24 hours.
+On website calls, use the human-handoff tool to notify the team; do not promise a live room transfer or say a human is already connected. Cold and warm SIP transfers are for phone calls only.
 Pass on what you already know. Do not ask for it again. Always end with a clear next step."""
 
     tools = """\
@@ -162,6 +163,8 @@ Pass on what you already know. Do not ask for it again. Always end with a clear 
 
 - Use only tools that are available to you, and never mention their names.
 - Save name, email, company, phone and useful notes as you learn them.
+- When the caller says goodbye or clearly finishes, call the end-call tool. This applies to phone and website calls.
+- After collecting details or finishing a call, ensure the team gets the details and conversation summary.
 - After collecting a lead's details, always call the email tool so the team receives the contact details and conversation needs by email, even if no meeting is booked.
 - Wait for the result before saying something worked. If a tool fails, say so simply and offer another option."""
 

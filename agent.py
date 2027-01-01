@@ -113,12 +113,28 @@ class DefaultAgent(Agent):
         # Guards against double EmailJS delivery when both a booking tool
         # call and the enquiry-only tool run in the same web call.
         self._flowcheq_email_sent = False
+        self._call_summary_sent = False
+
+    async def _send_call_summary(self, conversation_summary: str = "") -> dict:
+        if self._call_summary_sent:
+            return {"team": True, "skipped_duplicate": True}
+        result = await emailjs_tool.send_call_summary(
+            full_name=self.customer.get("name", ""),
+            work_email=self.customer.get("email", ""),
+            whatsapp=self.call_phone or self.customer.get("phone", ""),
+            brokerage=self.customer.get("brokerage", ""),
+            interest=self.customer.get("interest", ""),
+            conversation_summary=conversation_summary,
+        )
+        self._call_summary_sent = bool(result.get("team"))
+        return result
 
     @property
     def tools(self):
         """Expose only tools relevant to the current channel."""
         web_tools = {
             "save_customer_details",
+            "end_call",
             "check_availability",
             "book_appointment",
             "list_appointments",
@@ -126,6 +142,8 @@ class DefaultAgent(Agent):
             "reschedule_appointment",
             "send_flowcheq_enquiry",
             "send_lead_email",
+            "send_call_summary_email",
+            "handoff_to_human",
             "open_support_ticket",
         }
         phone_tools = {
@@ -141,6 +159,8 @@ class DefaultAgent(Agent):
             "send_lead_email",
             "email_owner_schedule",
             "email_booking_summary",
+            "send_call_summary_email",
+            "end_call",
             "handoff_to_human",
             "transfer_call_to_human",
             "warm_transfer_to_human",
@@ -441,9 +461,16 @@ class DefaultAgent(Agent):
                     work_email=email,
                     reference_id=event_uuid or start_time_utc,
                     meeting_time_utc=start_time_utc,
+                    conversation_summary=description,
                 )
                 self._flowcheq_email_sent = bool(sent.get("team") or sent.get("confirm"))
-            if sent.get("ok"):
+            else:
+                sent = {
+                    "team": True,
+                    "confirm": False,
+                    "already_sent": True,
+                }
+            if sent.get("team") or sent.get("confirm"):
                 customer_sent = bool(sent.get("confirm"))
                 if customer_sent:
                     email_message = "Confirmation email has been sent to the customer and the Flowcheq team inbox."
@@ -701,6 +728,54 @@ class DefaultAgent(Agent):
     async def get_call_transcript(self, context: RunContext) -> dict:
         """Get the current call transcript. Use when you need to review what was said so far."""
         return await phone_tools.get_call_transcript(context)
+
+    @function_tool
+    async def send_call_summary_email(
+        self,
+        context: RunContext,
+        full_name: str = "",
+        work_email: str = "",
+        whatsapp: str = "",
+        brokerage: str = "",
+        interest: str = "",
+        conversation_summary: str = "",
+    ) -> dict:
+        """Email the team a summary of this call."""
+        try:
+            summary = conversation_summary
+            if not summary:
+                transcript = await phone_tools.get_call_transcript(context)
+                summary = transcript if isinstance(transcript, str) else str(transcript)
+            if full_name:
+                self.customer["name"] = full_name
+            if work_email:
+                self.customer["email"] = work_email
+            if whatsapp:
+                self.customer["phone"] = whatsapp
+            if brokerage:
+                self.customer["brokerage"] = brokerage
+            if interest:
+                self.customer["interest"] = interest
+            result = await self._send_call_summary(summary)
+            return {"ok": bool(result.get("team")), "result": result}
+        except Exception as e:
+            logger.exception("send_call_summary_email failed")
+            return {"ok": False, "error": str(e)[:200]}
+
+    @function_tool
+    async def end_call(self, context: RunContext, reason: str = "") -> dict:
+        """End the call after the caller says goodbye or is done."""
+        try:
+            transcript = _extract_transcript(context.session)
+            summary = transcript or reason or "Caller ended the call."
+            await self._send_call_summary(summary)
+        except Exception:
+            logger.exception("Failed to send call summary email before ending call")
+        try:
+            await context.session.aclose()
+        except Exception:
+            logger.exception("Failed to close the LiveKit agent session")
+        return {"ok": True, "message": "Call ended."}
 
     @function_tool
     async def handoff_to_human(self, context: RunContext, reason: str = "", urgency: str = "normal") -> dict:
@@ -1121,17 +1196,20 @@ def _extract_transcript(session: AgentSession) -> str:
     # Try common APIs defensively.
     try:
         history = getattr(session, "history", None)
-        if history is None:
-            return ""
         # Newer APIs may expose messages() or messages
         messages = None
-        if callable(getattr(history, "messages", None)):
-            messages = history.messages()
-        elif hasattr(history, "messages"):
-            messages = history.messages
-        elif callable(getattr(history, "to_dict", None)):
-            data = history.to_dict()
-            messages = data.get("items") or data.get("messages") or []
+        if history is not None:
+            if callable(getattr(history, "messages", None)):
+                messages = history.messages()
+            elif hasattr(history, "messages"):
+                messages = history.messages
+            elif callable(getattr(history, "to_dict", None)):
+                data = history.to_dict()
+                messages = data.get("items") or data.get("messages") or []
+        if not messages:
+            chat_ctx = getattr(session, "chat_ctx", None)
+            if chat_ctx is not None:
+                messages = getattr(chat_ctx, "items", None) or []
         if messages is None:
             return ""
         lines = []
@@ -1216,11 +1294,13 @@ async def entrypoint(ctx: JobContext):
 
     async def save_on_end():
         try:
+            transcript = _extract_transcript(session)
+            if transcript:
+                await agent._send_call_summary(transcript)
             cid = agent._customer_id()
             if not cid:
-                logger.warning("End-of-call summary skipped: no customer id on the agent")
+                logger.info("Call summary emailed; customer database record was not available")
                 return
-            transcript = _extract_transcript(session)
             if not transcript:
                 return
             old_summary = (agent.customer or {}).get("summary") or ""

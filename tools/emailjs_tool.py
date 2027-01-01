@@ -72,11 +72,40 @@ async def _send(template_id: str, params: dict[str, Any]) -> bool:
         return False
 
 
+async def send_call_summary(
+    full_name: str,
+    work_email: str,
+    whatsapp: str,
+    brokerage: str,
+    interest: str,
+    conversation_summary: str,
+    reference_id: str = "",
+) -> dict[str, bool]:
+    if not configured():
+        return {"team": False}
+    cfg = _config()
+    team_params = {
+        "to_email": cfg["team_recipient"],
+        "reply_to": work_email or cfg["team_recipient"],
+        "full_name": full_name or "Unknown caller",
+        "work_email": work_email or "not provided",
+        "whatsapp": whatsapp or "not provided",
+        "brokerage": brokerage or "not provided",
+        "interest": interest or "General enquiry",
+        "reference_id": reference_id or "CALL",
+        "received_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+        "conversation_summary": conversation_summary or "No summary captured.",
+    }
+    ok = await _send(cfg["team_template"], team_params)
+    return {"team": ok}
+
+
 async def send_confirmation_and_team(
     full_name: str,
     work_email: str,
     reference_id: str,
     meeting_time_utc: str = "",
+    conversation_summary: str = "",
 ) -> dict[str, bool]:
     if not configured():
         missing = [
@@ -96,6 +125,7 @@ async def send_confirmation_and_team(
         "work_email": work_email,
         "reference_id": reference_id,
         "meeting_time": meeting_time_utc,
+        "conversation_summary": conversation_summary or "No conversation summary captured.",
     }
     confirm_params = {
         "to_email": work_email,
@@ -103,8 +133,13 @@ async def send_confirmation_and_team(
         "full_name": full_name,
         "reference_id": reference_id,
         "meeting_time": meeting_time_utc,
+        "conversation_summary": conversation_summary or "No conversation summary captured.",
     }
     team_ok = await _send(cfg["team_template"], team_params)
     await asyncio.sleep(MIN_GAP)
     confirm_ok = await _send(cfg["confirm_template"], confirm_params)
-    return {"team": team_ok, "confirm": confirm_ok}
+    return {
+        "ok": team_ok or confirm_ok,
+        "team": team_ok,
+        "confirm": confirm_ok,
+    }
