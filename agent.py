@@ -50,7 +50,7 @@ load_dotenv(".env.local", override=False)
 REALTIME_MODEL = os.environ.get(
     "GEMINI_REALTIME_MODEL", "gemini-2.0-flash-exp"
 ).strip() or "gemini-2.0-flash-exp"
-REALTIME_VOICE = os.environ.get("GEMINI_VOICE", "Puck").strip() or "Puck"
+REALTIME_VOICE = os.environ.get("GEMINI_VOICE", "Callirrhoe").strip() or "Callirrhoe"
 try:
     REALTIME_TEMPERATURE = float(os.environ.get("GEMINI_TEMPERATURE", "0.5"))
 except Exception:
@@ -1390,24 +1390,27 @@ async def entrypoint(ctx: JobContext):
         # Calm but responsive: wait just long enough for a finished thought,
         # ignore tiny noises as interruptions, and start the reply early.
         turn_handling=TurnHandlingOptions(
+            # Patient pacing: wait longer before treating silence as the end
+            # of the caller's turn, so the agent does not jump in mid-thought
+            # or rush to the next question. See prompt.py pacing rules.
             endpointing={
                 "mode": "dynamic",
-                "min_delay": 0.4,
-                "max_delay": 1.2,
+                "min_delay": 0.8,
+                "max_delay": 2.0,
             },
             interruption={
                 "enabled": True,
                 "mode": "adaptive",
-                "min_duration": 0.45,
-                "min_words": 2,
+                "min_duration": 0.6,
+                "min_words": 3,
                 "resume_false_interruption": True,
-                "false_interruption_timeout": 1.2,
+                "false_interruption_timeout": 1.5,
             },
             preemptive_generation={
                 "enabled": True,
                 "preemptive_tts": False,
                 "max_speech_duration": 8.0,
-                "max_retries": 2,
+                "max_retries": 1,
             },
         ),
     )
