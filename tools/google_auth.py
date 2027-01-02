@@ -38,14 +38,71 @@ _credentials_cache: dict[tuple[str, ...], object] = {}
 _token_cache: dict[tuple[str, ...], str] = {}
 
 
+_sa_info_cache: dict | None = None
+_sa_info_loaded = False
+
+
+def _recover_multiline_json() -> dict | None:
+    """Recover a pretty-printed service-account JSON pasted unquoted into .env.
+
+    python-dotenv truncates an unquoted multi-line value at the first newline
+    (and warns about the remaining lines), which would leave invalid JSON in
+    GOOGLE_SERVICE_ACCOUNT_JSON. Re-read the env files and join the lines
+    back together until the braces balance.
+    """
+    key = "GOOGLE_SERVICE_ACCOUNT_JSON="
+    for fname in (".env", ".env.local"):
+        path = _ROOT / fname
+        if not path.exists():
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for i, line in enumerate(lines):
+            if not line.strip().startswith(key):
+                continue
+            collected = line.strip()[len(key):].strip()
+            depth = collected.count("{") - collected.count("}")
+            j = i + 1
+            while depth > 0 and j < len(lines):
+                nxt = lines[j]
+                stripped = nxt.strip()
+                if stripped and "=" in stripped and not stripped.startswith((" ", "\t", '"', "{")):
+                    # A new KEY= assignment before the JSON closed: give up.
+                    head = stripped.split("=", 1)[0]
+                    if head.replace("_", "A").isalnum() and head.isupper():
+                        break
+                collected += "\n" + nxt
+                depth += nxt.count("{") - nxt.count("}")
+                j += 1
+            try:
+                parsed = json.loads(collected)
+                if isinstance(parsed, dict) and parsed.get("client_email"):
+                    return parsed
+            except Exception:
+                return None
+            return None
+    return None
+
+
 def _load_service_account_info() -> dict | None:
+    global _sa_info_cache, _sa_info_loaded
+    if _sa_info_loaded:
+        return _sa_info_cache
+    _sa_info_loaded = True
     raw = (os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON") or "").strip()
     if raw:
         if raw.startswith("{"):
             try:
-                return json.loads(raw)
+                _sa_info_cache = json.loads(raw)
+                return _sa_info_cache
             except Exception:
-                logger.error("GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON")
+                recovered = _recover_multiline_json()
+                if recovered:
+                    _sa_info_cache = recovered
+                    return _sa_info_cache
+                logger.error(
+                    "GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON (multi-line JSON in .env "
+                    "must be single-line, quoted, or provided via GOOGLE_SERVICE_ACCOUNT_FILE)"
+                )
                 return None
         # Treat a non-JSON value as a file path.
         raw = ""
@@ -58,7 +115,8 @@ def _load_service_account_info() -> dict | None:
         path = Path(path_value)
         if path.exists():
             try:
-                return json.loads(path.read_text(encoding="utf-8"))
+                _sa_info_cache = json.loads(path.read_text(encoding="utf-8"))
+                return _sa_info_cache
             except Exception:
                 logger.error("Could not read service account file %s", path)
                 return None

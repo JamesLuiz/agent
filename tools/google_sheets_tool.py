@@ -76,6 +76,32 @@ def sheet_range() -> str:
     return _env("GOOGLE_SHEET_RANGE") or "Sheet1!A:Z"
 
 
+_resolved_range: str | None = None
+
+
+async def _resolve_range(token: str) -> str:
+    """Env range if set, else the workbook's first tab (index 0, the gid=0 tab)."""
+    global _resolved_range
+    if _env("GOOGLE_SHEET_RANGE"):
+        return _env("GOOGLE_SHEET_RANGE")
+    if _resolved_range:
+        return _resolved_range
+    url = f"{BASE}/{quote(spreadsheet_id(), safe='')}"
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        r = await client.get(url, headers={"Authorization": f"Bearer {token}"}, params={"fields": "sheets.properties"})
+    if r.status_code == 200:
+        sheets = sorted(
+            (r.json().get("sheets") or []),
+            key=lambda s: (s.get("properties") or {}).get("index", 0),
+        )
+        title = ((sheets[0].get("properties") or {}).get("title") if sheets else "") or ""
+        if title:
+            needs_quote = not all(c.isalnum() or c == "_" for c in title)
+            _resolved_range = f"'{title}'!A:Z" if needs_quote else f"{title}!A:Z"
+            return _resolved_range
+    return sheet_range()
+
+
 def configured() -> bool:
     return google_auth.configured() and bool(spreadsheet_id())
 
@@ -101,8 +127,12 @@ async def append_row(row: list[str]) -> dict:
     if not token:
         logger.error("Google Sheets append skipped: could not get access token")
         return {"ok": False, "skipped": True, "error": "Could not get a Google Sheets access token."}
+    try:
+        resolved = await _resolve_range(token)
+    except Exception:
+        resolved = sheet_range()
     url = (
-        f"{BASE}/{quote(spreadsheet_id(), safe='')}/values/{quote(sheet_range(), safe='')}:append"
+        f"{BASE}/{quote(spreadsheet_id(), safe='')}/values/{quote(resolved, safe='')}:append"
     )
     params = {"valueInputOption": "RAW", "insertDataOption": "INSERT_ROWS"}
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
@@ -115,7 +145,8 @@ async def append_row(row: list[str]) -> dict:
     if r.status_code >= 400:
         logger.error("Google Sheets append rejected: HTTP %s - %s", r.status_code, r.text[:300])
         return {"ok": False, "status": r.status_code, "error": r.text[:300]}
-    return {"ok": True}
+    updated_range = ((r.json().get("updates") or {}).get("updatedRange") or "")
+    return {"ok": True, "updated_range": updated_range}
 
 
 async def append_enquiry(enquiry: dict) -> dict:

@@ -4,10 +4,13 @@ Availability is generated from simple business rules (weekdays + hours in the
 booking timezone) minus whatever is already on the calendar (free/busy), so
 there is no per-booking quota like the old Calendly plan.
 
-Bookings create a real event on the configured calendar with the customer as
-an attendee and a Google Meet link. The caller emails the customer the
-confirmation (with the meeting link) through EmailJS; set
-GOOGLE_CALENDAR_SEND_UPDATES=all if Google should also send its own invite.
+Bookings create a real event on the configured calendar. Service accounts
+cannot invite attendees without Domain-Wide Delegation (unavailable for
+consumer Gmail), so events are created without attendees: the customer
+name/email/phone go in the description, and the caller emails the customer
+the time + join link via EmailJS. A Google Meet conference is requested
+when enabled; if Google rejects it for this account, the booking retries
+as a plain event and falls back to GOOGLE_STATIC_MEET_LINK / the event link.
 
 Required env:
   GOOGLE_SERVICE_ACCOUNT_JSON or GOOGLE_SERVICE_ACCOUNT_FILE (see google_auth)
@@ -256,15 +259,22 @@ async def book_appointment(
     if not await _is_free(start_dt, end_dt):
         return {"ok": False, "status": 409, "error": "That slot is no longer available"}
 
+    static_meet_link = _env("GOOGLE_STATIC_MEET_LINK")
     description_parts = [summary_text] if summary_text else []
+    customer_line = "Customer: " + " ".join(p for p in [name, f"<{email}>" if email else ""] if p)
+    description_parts.append(customer_line)
     if phone_s:
         description_parts.append(f"Customer phone/WhatsApp: {phone_s}")
+    if static_meet_link:
+        description_parts.append(f"Join link: {static_meet_link}")
     body: dict = {
         "summary": f"{title_text} - {name}" if name else title_text,
         "description": "\n\n".join(p for p in description_parts if p),
         "start": {"dateTime": _iso_utc(start_dt), "timeZone": tz_name},
         "end": {"dateTime": _iso_utc(end_dt), "timeZone": tz_name},
-        "attendees": [{"email": email, "displayName": name or None}],
+        # No attendees: service accounts cannot invite attendees without
+        # Domain-Wide Delegation (verified 403 forbiddenForServiceAccounts).
+        # The customer receives the time + join link via EmailJS instead.
     }
     if _env_bool("GOOGLE_MEET_ENABLED", True):
         body["conferenceData"] = {
@@ -278,17 +288,22 @@ async def book_appointment(
     if not headers:
         return {"ok": False, "status": 503, "error": "Could not get a Google Calendar access token."}
     send_updates = _env("GOOGLE_CALENDAR_SEND_UPDATES", "none") or "none"
-    params: dict[str, str] = {"sendUpdates": send_updates}
-    if "conferenceData" in body:
-        params["conferenceDataVersion"] = "1"
-    try:
+
+    async def _create(payload: dict, with_conference: bool):
+        params: dict[str, str] = {"sendUpdates": send_updates}
+        if with_conference:
+            params["conferenceDataVersion"] = "1"
         async with httpx.AsyncClient(timeout=25.0) as client:
-            r = await client.post(
-                _calendar_path("/events"),
-                headers=headers,
-                json=body,
-                params=params,
-            )
+            return await client.post(_calendar_path("/events"), headers=headers, json=payload, params=params)
+
+    try:
+        r = await _create(body, with_conference="conferenceData" in body)
+        if r.status_code >= 400 and "conferenceData" in body:
+            # Verified: Meet creation via API can 400 for this account type.
+            # Retry as a plain event so the booking still lands on the calendar.
+            logger.warning("Google Calendar Meet creation rejected (HTTP %s); retrying without conference", r.status_code)
+            plain = {k: v for k, v in body.items() if k != "conferenceData"}
+            r = await _create(plain, with_conference=False)
     except Exception as exc:
         logger.exception("Google Calendar create failed")
         return {"ok": False, "status": 502, "error": str(exc)[:300]}
@@ -307,7 +322,7 @@ async def book_appointment(
         "html_link": html_link,
         "hangout_link": _s(event.get("hangoutLink")),
         "meet_link": meet_link,
-        "meeting_link": meet_link or html_link,
+        "meeting_link": meet_link or static_meet_link or html_link,
         "start_time": start_time,
         "end_time": _iso_utc(end_dt),
         "name": name,
