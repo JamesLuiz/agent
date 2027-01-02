@@ -63,6 +63,9 @@ def _env(name: str, default: str = "") -> str:
 
 def _normalize_agent_count(raw: str) -> str:
     text = (raw or "").strip()
+    if text.lower() in ("", "not provided", "declined", "unknown", "n/a", "none"):
+        # Explicitly declined / not collected: record honestly, never guess a bracket.
+        return "Not provided"
     if text in AGENT_COUNT_OPTIONS:
         return text
     lowered = text.lower().replace(" ", "")
@@ -84,11 +87,13 @@ def _normalize_agent_count(raw: str) -> str:
         candidate = f"{match.group(1)}-{match.group(2)}"
         if candidate in AGENT_COUNT_OPTIONS:
             return candidate
-    return "1-5"
+    return "Not provided"
 
 
 def _normalize_role(raw: str) -> str:
     text = (raw or "").strip()
+    if text.lower() in ("", "not provided", "declined", "unknown", "n/a", "none"):
+        return "Not provided"
     if text in ROLE_OPTIONS:
         return text
     lowered = text.lower()
@@ -105,6 +110,8 @@ def _normalize_role(raw: str) -> str:
 
 def _normalize_interest(raw: str) -> str:
     text = (raw or "").strip()
+    if text.lower() in ("", "not provided", "declined", "unknown", "n/a", "none"):
+        return "Not provided"
     if text in INTEREST_OPTIONS:
         return text
     lowered = text.lower()

@@ -125,6 +125,42 @@ class DefaultAgent(Agent):
         self._sheet_appended = False
         self._reference_id = ""
 
+    @staticmethod
+    def _is_missing_detail(value: object) -> bool:
+        # Empty/unknown = not collected yet. An explicit "not provided" or
+        # "declined" (caller refused/skipped) counts as collected-as-declined.
+        text = str(value or "").strip().lower()
+        return text == "" or text in {"unknown", "n/a", "none", "null"}
+
+    def _qualification_gaps(
+        self,
+        *,
+        full_name: str = "",
+        work_email: str = "",
+        whatsapp: str = "",
+        brokerage: str = "",
+        agent_count: str = "",
+        role: str = "",
+        interest: str = "",
+    ) -> list[str]:
+        """Required enquiry details still missing (params fall back to session).
+
+        Checklist: full_name, work_email, whatsapp, brokerage (company),
+        agent_count (team size), role, interest. One step at a time: callers
+        of this helper ask for gaps[0] only, then retry once it is collected
+        or explicitly declined ("Not provided").
+        """
+        values = {
+            "full_name": full_name or self.customer.get("name"),
+            "work_email": work_email or self.customer.get("email"),
+            "whatsapp": whatsapp or self.call_phone or self.customer.get("phone") or self.customer.get("whatsapp"),
+            "brokerage": brokerage or self.customer.get("brokerage") or self.customer.get("company"),
+            "agent_count": agent_count or self.customer.get("agent_count"),
+            "role": role or self.customer.get("role"),
+            "interest": interest or self.customer.get("interest"),
+        }
+        return [key for key, value in values.items() if self._is_missing_detail(value)]
+
     def _session_reference_id(self) -> str:
         """One reference per call, shared by DB row, sheet row and emails."""
         if not self._reference_id:
@@ -188,6 +224,16 @@ class DefaultAgent(Agent):
             if value:
                 self.customer[key] = value
 
+        # Checklist completeness for the team: anything still missing (caller
+        # hung up early or declined nothing yet) is flagged in the saved row,
+        # sheet cell and team ticket so follow-up knows what to ask for.
+        gaps = self._qualification_gaps(
+            full_name=full_name, work_email=work_email, whatsapp=whatsapp,
+            brokerage=brokerage, agent_count=agent_count, role=role, interest=interest,
+        )
+        summary_note = f"Still to collect: {', '.join(gaps)}." if gaps else ""
+        team_summary = (f"{conversation_summary} {summary_note}").strip() if summary_note else (conversation_summary or "")
+
         outcome: dict[str, Any] = {
             "reference_id": reference_id,
             "db_saved": False,
@@ -196,6 +242,7 @@ class DefaultAgent(Agent):
             "team_email_sent": False,
             "customer_email_sent": False,
             "meeting_booked": booked,
+            "still_to_collect": gaps,
         }
 
         # 1. Database
@@ -221,7 +268,7 @@ class DefaultAgent(Agent):
                 meeting_time=meeting_time_utc or None,
                 meeting_link=meeting_link,
                 google_event_id=google_event_id,
-                conversation_summary=(conversation_summary or "")[:4000],
+                conversation_summary=team_summary[:4000],
             )
             outcome["db_saved"] = True
         except Exception:
@@ -247,7 +294,7 @@ class DefaultAgent(Agent):
                     "meeting_time_local": _format_slot_for_voice(meeting_time_utc) if meeting_time_utc else "",
                     "meeting_link": meeting_link,
                     "google_event_id": google_event_id,
-                    "conversation_summary": (conversation_summary or "")[:2000],
+                    "conversation_summary": team_summary[:2000],
                 })
                 outcome["sheet_appended"] = bool(sheet.get("ok"))
                 outcome["sheet_skipped"] = bool(sheet.get("skipped"))
@@ -268,7 +315,7 @@ class DefaultAgent(Agent):
             "reference_id": reference_id,
             "received_at": received_at,
             "source": source,
-            "conversation_summary": conversation_summary or "",
+            "conversation_summary": team_summary,
             "meeting_time_utc": meeting_time_utc,
             "meeting_link": meeting_link,
             "html_link": html_link,
@@ -293,7 +340,10 @@ class DefaultAgent(Agent):
         # 4. Customer confirmation (only for a real booking)
         if send_customer_confirmation and booked and work_email and not self._customer_email_sent:
             try:
-                confirm = await emailjs_tool.send_customer_confirmation(**fields)
+                # Customer copy never carries the internal still-to-collect note.
+                confirm = await emailjs_tool.send_customer_confirmation(
+                    **{**fields, "conversation_summary": conversation_summary or ""}
+                )
                 outcome["customer_email_sent"] = bool(confirm.get("confirm"))
                 self._customer_email_sent = outcome["customer_email_sent"]
                 if confirm.get("error"):
@@ -385,6 +435,16 @@ class DefaultAgent(Agent):
         cid = self.customer.get("id")
         return int(cid) if cid else None
 
+    def _merge_customer(self, fetched: dict | None) -> dict:
+        """Merge a DB customer row into session state without wiping fields
+        collected this call (brokerage, agent_count, role, interest, whatsapp
+        live only in session until persist). DB rows have no such keys, so a
+        wholesale assignment would silently lose them."""
+        if fetched:
+            clean = {k: v for k, v in fetched.items() if v is not None}
+            self.customer = {**self.customer, **clean}
+        return self.customer
+
     async def _ensure_customer(self, phone: str | None = None, email: str | None = None, name: str | None = None) -> dict | None:
         """Create/find a customer record once we know enough to identify them."""
         if self._customer_id():
@@ -394,8 +454,7 @@ class DefaultAgent(Agent):
             e = email or self.customer.get("email")
             if not p and not e:
                 return None
-            self.customer = await mem.get_or_create(phone=p, email=e, name=name)
-            return self.customer
+            return self._merge_customer(await mem.get_or_create(phone=p, email=e, name=name))
         except Exception:
             logger.exception("Failed to create/find customer")
             return None
@@ -408,7 +467,7 @@ class DefaultAgent(Agent):
         the agent instance, not on a local variable in ``entrypoint``.
         """
         if customer:
-            self.customer = customer
+            self._merge_customer(customer)
         context = (caller_context or "").strip()
         if not context:
             return
@@ -468,12 +527,14 @@ class DefaultAgent(Agent):
         whatsapp: str = "",
         brokerage: str = "",
         interest: str = "",
+        agent_count: str = "",
+        role: str = "",
     ):
-        """Save the caller's name, email address, WhatsApp, brokerage/company, interest, city, or a useful note. Use this when you learn these details."""
+        """Save the caller's name, email address, WhatsApp, brokerage/company, team size (agent count), role, interest, city, or a useful note. Use this when you learn these details, one step at a time."""
         try:
             # Remember qualification details on the session even before a DB
             # row can be created, so end-of-call persistence can use them.
-            for _key, _value in (("whatsapp", whatsapp), ("brokerage", brokerage), ("interest", interest)):
+            for _key, _value in (("whatsapp", whatsapp), ("brokerage", brokerage), ("interest", interest), ("agent_count", agent_count), ("role", role)):
                 if _value:
                     self.customer[_key] = _value.strip()
             customer = await self._ensure_customer(phone=whatsapp or None, email=email or None, name=name or None)
@@ -485,6 +546,10 @@ class DefaultAgent(Agent):
                 merged_note = f"{merged_note} | Brokerage/company: {brokerage.strip()}".strip(" |") if merged_note else f"Brokerage/company: {brokerage.strip()}"
             if interest:
                 merged_note = f"{merged_note} | Interest: {interest.strip()}".strip(" |") if merged_note else f"Interest: {interest.strip()}"
+            if agent_count:
+                merged_note = f"{merged_note} | Team size: {agent_count.strip()}".strip(" |") if merged_note else f"Team size: {agent_count.strip()}"
+            if role:
+                merged_note = f"{merged_note} | Role: {role.strip()}".strip(" |") if merged_note else f"Role: {role.strip()}"
             if not customer or not customer.get("id"):
                 # Keep what we learned in memory for this session even if DB is unavailable.
                 if name:
@@ -500,12 +565,12 @@ class DefaultAgent(Agent):
                 )
                 return {"ok": True, "saved": "session_only", "message": "Details noted for this session."}
 
-            self.customer = await mem.update_customer(
+            self._merge_customer(await mem.update_customer(
                 customer["id"],
                 name=name or None,
                 email=email or None,
                 add_note=merged_note or None,
-            )
+            ))
             if city:
                 self.customer["city"] = city.strip()
             self._record_lead(
@@ -609,6 +674,25 @@ class DefaultAgent(Agent):
         tz_name = "Asia/Dubai"
         appt_title = (title or "Enquiry").strip() or "Enquiry"
         description = (chat_summary or purpose or "").strip()
+        # Checklist gate: collect every detail first, one step at a time.
+        # Nothing is booked while a required detail is still missing and was
+        # not explicitly declined ("Not provided" counts as collected).
+        gaps = self._qualification_gaps(
+            full_name=name, work_email=email, whatsapp=whatsapp or phone,
+            brokerage=brokerage, agent_count=agent_count, role=role,
+            interest=interest or description or appt_title,
+        )
+        if gaps:
+            return {
+                "ok": False,
+                "booked": False,
+                "needs_details": gaps,
+                "message": (
+                    f"Before booking, still need: {', '.join(gaps)}. "
+                    f"Ask for just the first missing detail next ({gaps[0]}), one question only, "
+                    "wait for the answer, then retry this booking tool."
+                ),
+            }
         result = await google_calendar_tool.book_appointment(
             start_time=start_time_utc,
             name=name,
@@ -688,7 +772,7 @@ class DefaultAgent(Agent):
                     if customer_city:
                         note_parts.append(f"Customer city: {customer_city}")
                     note = " | ".join(note_parts) if note_parts else None
-                    self.customer = await mem.update_customer(customer["id"], name=name, email=email, add_note=note)
+                    self._merge_customer(await mem.update_customer(customer["id"], name=name, email=email, add_note=note))
                     await mem.record_appointment(
                         customer_id=customer["id"],
                         calendly_event=event_id,
@@ -860,7 +944,7 @@ class DefaultAgent(Agent):
             try:
                 customer = await self._ensure_customer(phone=phone or self.customer.get("phone"), email=email, name=name)
                 if customer and customer.get("id"):
-                    self.customer = await mem.update_customer(customer["id"], name=name, email=email)
+                    self._merge_customer(await mem.update_customer(customer["id"], name=name, email=email))
                     try:
                         old = await mem.get_appointment(event_id)
                     except Exception:
@@ -1172,6 +1256,22 @@ class DefaultAgent(Agent):
             return {
                 "ok": False,
                 "message": "The caller has not agreed to be contacted, so no email was sent. Ask for permission first.",
+            }
+        # Checklist gate (same as booking): nothing is sent while a detail is
+        # missing and not explicitly declined. Ask for gaps[0] only, then retry.
+        gaps = self._qualification_gaps(
+            full_name=full_name, work_email=work_email, whatsapp=whatsapp,
+            brokerage=brokerage, agent_count=agent_count, role=role, interest=interest,
+        )
+        if gaps:
+            return {
+                "ok": False,
+                "needs_details": gaps,
+                "message": (
+                    f"Before sending, still need: {', '.join(gaps)}. "
+                    f"Ask for just the first missing detail next ({gaps[0]}), one question only, "
+                    "wait for the answer, then retry this tool."
+                ),
             }
         outcome = await self._persist_and_notify(
             full_name=full_name,
