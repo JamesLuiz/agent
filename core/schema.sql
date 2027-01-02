@@ -22,7 +22,10 @@ CREATE INDEX IF NOT EXISTS idx_interactions_customer ON interactions(customer_id
 CREATE TABLE IF NOT EXISTS appointments (
     id               BIGSERIAL PRIMARY KEY,
     customer_id      BIGINT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
-    calendly_event   TEXT UNIQUE,         -- scheduled event URI
+    calendly_event   TEXT UNIQUE,         -- legacy column: Google event id for new rows (Calendly URI for old rows)
+    google_event_id  TEXT,                -- Google Calendar event id
+    html_link        TEXT,                -- Google Calendar event link
+    meet_link        TEXT,                -- Google Meet join link
     start_time       TIMESTAMPTZ NOT NULL,
     status           TEXT NOT NULL DEFAULT 'booked',  -- booked | cancelled | completed | no_show
     cancel_url       TEXT,
@@ -36,6 +39,34 @@ CREATE TABLE IF NOT EXISTS appointments (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_appts_customer ON appointments(customer_id, start_time DESC);
+-- Existing databases: add the Google columns (also ensured lazily in code).
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS google_event_id TEXT;
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS html_link TEXT;
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS meet_link TEXT;
+
+CREATE TABLE IF NOT EXISTS enquiries (
+    id                   BIGSERIAL PRIMARY KEY,
+    customer_id          BIGINT REFERENCES customers(id) ON DELETE SET NULL,
+    reference_id         TEXT UNIQUE NOT NULL,  -- REQ-XXXXXXXX shared by DB row, sheet row and emails
+    source               TEXT NOT NULL DEFAULT '',  -- voice assistant (website call) | (phone call)
+    channel              TEXT NOT NULL DEFAULT '',  -- web | phone
+    full_name            TEXT NOT NULL DEFAULT '',
+    work_email           TEXT NOT NULL DEFAULT '',
+    whatsapp             TEXT NOT NULL DEFAULT '',
+    brokerage            TEXT NOT NULL DEFAULT '',
+    agent_count          TEXT NOT NULL DEFAULT '',
+    role                 TEXT NOT NULL DEFAULT '',
+    interest             TEXT NOT NULL DEFAULT '',
+    consent              BOOLEAN NOT NULL DEFAULT false,
+    booking_status       TEXT NOT NULL DEFAULT '',  -- booked | no booking - team to follow up | booking failed - team to follow up
+    meeting_time         TIMESTAMPTZ,
+    meeting_link         TEXT NOT NULL DEFAULT '',
+    google_event_id      TEXT NOT NULL DEFAULT '',
+    conversation_summary TEXT NOT NULL DEFAULT '',
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_enquiries_created ON enquiries(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS support_tickets (
     id                   BIGSERIAL PRIMARY KEY,

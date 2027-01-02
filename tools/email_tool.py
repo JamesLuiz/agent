@@ -1,6 +1,6 @@
 """Email tool (Tool 4).
 
-Sends Calendly-styled transactional email for the voice agent:
+Sends styled transactional email for the voice agent:
 
 - booking summary to the business owner as soon as a booking is made
 - an owner schedule digest of upcoming meetings
@@ -55,7 +55,7 @@ BREVO_URL = "https://api.brevo.com/v3/smtp/email"
 DEFAULT_TIMEZONE = (os.environ.get("DEFAULT_TIMEZONE") or "Asia/Dubai").strip()
 DEFAULT_DURATION_MINUTES = 45
 
-# Calendly-ish palette
+# Email palette
 BLUE = "#0b6bff"
 NAVY = "#0b3558"
 TEXT = "#33536b"
@@ -99,17 +99,20 @@ def _env_int(name: str, default: int) -> int:
 
 
 def _provider() -> str:
+    # Explicit EMAIL_PROVIDER wins. This function's transport (Brevo/SMTP)
+    # sends the custom HTML built below; the branded EmailJS templates are
+    # sent separately by tools/emailjs_tool.py. Previously an auto-detected
+    # "emailjs" here made email_configured() true while send_email() fell
+    # through to SMTP, which misreported why sends failed.
     explicit = _env("EMAIL_PROVIDER").lower()
-    if explicit == "emailjs":
-        return "emailjs"
-    if _env("EMAILJS_SERVICE_ID") and _env("EMAILJS_PRIVATE_KEY") and _env("EMAILJS_TEMPLATE_ID_TEAM") and _env("EMAILJS_TEMPLATE_ID_CONFIRM"):
-        return "emailjs"
     if explicit:
         return "smtp" if explicit == "postal" else explicit
     if _env("BREVO_API_KEY"):
         return "brevo"
     if _env("SMTP_HOST"):
         return "smtp"
+    if _env("EMAILJS_SERVICE_ID") and _env("EMAILJS_PRIVATE_KEY") and _env("EMAILJS_TEMPLATE_ID_TEAM") and _env("EMAILJS_TEMPLATE_ID_CONFIRM"):
+        return "emailjs"
     return ""
 
 
@@ -149,22 +152,17 @@ def _db_url() -> str:
 
 
 async def resolve_owner_email() -> str:
-    """Owner address: env first, Calendly account email as a fallback."""
+    """Owner address: EMAIL_OWNER, then the EmailJS team inbox."""
     global _owner_email_cache
     env_value = _owner_email_from_env()
     if env_value:
         return env_value
     if _owner_email_cache:
         return _owner_email_cache
-    try:
-        from tools import calendly_tool
-
-        email = await calendly_tool.get_current_user_email()
-        if email:
-            _owner_email_cache = email
-            return email
-    except Exception:
-        logger.warning("Could not resolve owner email from Calendly", exc_info=True)
+    contact = _env("CONTACT_RECIPIENT_EMAIL")
+    if contact:
+        _owner_email_cache = contact
+        return contact
     return ""
 
 
@@ -250,6 +248,10 @@ def _view(appointment: dict) -> dict:
         "cancel_url": _s(appointment.get("cancel_url")),
         "reschedule_url": _s(appointment.get("reschedule_url")),
         "event_uuid": event_uuid,
+        "google_event_id": _s(appointment.get("google_event_id") or appointment.get("event_id")),
+        "html_link": _s(appointment.get("html_link")),
+        "meet_link": _s(appointment.get("meet_link") or appointment.get("hangout_link")),
+        "meeting_link": _s(appointment.get("meeting_link")) or _s(appointment.get("meet_link")) or _s(appointment.get("hangout_link")) or _s(appointment.get("html_link")),
         "location": _s(appointment.get("location")) or _business_location(),
     }
 
@@ -259,7 +261,7 @@ def _first_name(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Calendly-style email template
+# Email template
 # ---------------------------------------------------------------------------
 
 
@@ -398,6 +400,14 @@ def _event_card(view: dict, pill_label: str, pill_bg: str, pill_fg: str) -> str:
                 if view["customer_phone"]
                 else "Not provided",
             ),
+            (
+                _row(
+                    "Join meeting",
+                    f'<a href="{_esc(view["meeting_link"])}" style="color:{BLUE};text-decoration:none;">{_esc(view["meeting_link"])}</a>',
+                )
+                if view.get("meeting_link")
+                else ""
+            ),
             _row("Location", _esc(view["location"]) or "To be confirmed", last=True),
         ]
     )
@@ -456,7 +466,7 @@ def build_booking_email(appointment: dict, audience: str = "owner") -> tuple[str
         )
         subject = f"Confirmed: {view['title']} on {view['short_date']} at {view['time']} ({view['tz']})"
         preheader = f"Your {view['title']} is confirmed for {view['short_date']} at {view['time']}."
-        note = "Need to change something? Use the buttons above, or reply to the Calendly confirmation email."
+        note = "Need to change something? Reply to this email and the team will help."
     else:
         heading = "New booking confirmed"
         intro = (
@@ -869,6 +879,11 @@ async def send_email(
             "error": "Email is not configured. Set EMAIL_PROVIDER plus Brevo or SMTP credentials.",
         }
 
+    if _provider() == "emailjs":
+        return {
+            "ok": False,
+            "error": "EMAIL_PROVIDER=emailjs has no custom-HTML transport here; branded EmailJS templates are sent via tools/emailjs_tool.py.",
+        }
     if _provider() == "brevo":
         return await _send_brevo(sender, recipients, subject, html_body, text_body, reply_to, tags)
     return await _send_smtp(sender, recipients, subject, html_body, text_body, reply_to)
@@ -1061,18 +1076,28 @@ async def notify_booking(appointment: dict, *, include_customer: bool | None = N
             text_body,
         )
 
-    # EmailJS (default provider): send confirmation + team ticket after booking
-    if _provider() == "emailjs":
-        try:
-            from tools import emailjs_tool
+    # Branded EmailJS copy (team ticket always; customer confirmation here
+    # because this helper is only called for a booked appointment).
+    try:
+        from tools import emailjs_tool
+
+        if emailjs_tool.configured():
             ej = await emailjs_tool.send_confirmation_and_team(
                 view["customer_name"], view["customer_email"],
                 str(appointment.get("id") or appointment.get("event_uuid") or ""),
-                str(appointment.get("start") or ""),
+                _s(appointment.get("start_time")) or _s(appointment.get("start")),
+                view["summary"],
+                whatsapp=view["customer_phone"],
+                meeting_link=view["meeting_link"],
+                html_link=view["html_link"],
+                meet_link=view["meet_link"],
+                google_event_id=view["google_event_id"],
+                meeting_title=view["title"],
+                source="voice assistant (booking)",
             )
             results["emailjs"] = ej
-        except Exception:
-            results["emailjs"] = {"team": False, "confirm": False}
+    except Exception:
+        results["emailjs"] = {"team": False, "confirm": False}
     return {"ok": any(r.get("ok") for r in results.values()), "results": results}
 
 
@@ -1322,8 +1347,8 @@ if __name__ == "__main__":
             "customer_email": "ada.obi@example.com",
             "customer_phone": "+2348012345678",
             "duration_minutes": 45,
-            "reschedule_url": "https://calendly.com/reschedulings/example",
-            "cancel_url": "https://calendly.com/cancellations/example",
+            "html_link": "https://calendar.google.com/calendar/event?eid=example",
+            "meet_link": "https://meet.google.com/example-meet",
             "event_uuid": "example",
         }
         previews = {

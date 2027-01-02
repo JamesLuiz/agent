@@ -26,10 +26,11 @@ from livekit.plugins import (
 )
 
 import prompt as prompts
-from tools import calendly_tool
 from tools import customer_memory as mem
 from tools import email_tool
 from tools import emailjs_tool
+from tools import google_calendar_tool
+from tools import google_sheets_tool
 from tools import handover
 from tools import lead_tracker
 from tools import phone_tools
@@ -50,6 +51,11 @@ REALTIME_MODEL = os.environ.get(
     "GEMINI_REALTIME_MODEL", "gemini-2.0-flash-exp"
 ).strip() or "gemini-2.0-flash-exp"
 REALTIME_VOICE = os.environ.get("GEMINI_VOICE", "Puck").strip() or "Puck"
+try:
+    REALTIME_TEMPERATURE = float(os.environ.get("GEMINI_TEMPERATURE", "0.5"))
+except Exception:
+    REALTIME_TEMPERATURE = 0.5
+REALTIME_TEMPERATURE = max(0.0, min(2.0, REALTIME_TEMPERATURE))
 CUSTOMER_LOAD_TIMEOUT = float(os.environ.get("CUSTOMER_LOAD_TIMEOUT", "3.0"))
 
 _background_tasks: set[asyncio.Task] = set()
@@ -112,27 +118,229 @@ class DefaultAgent(Agent):
         self.call_phone = (call_phone or "").strip()
         self.channel = (channel or "voice").strip()
         # Guards against double EmailJS delivery when both a booking tool
-        # call and the enquiry-only tool run in the same web call.
+        # call and the enquiry-only tool run in the same call.
         self._flowcheq_email_sent = False
+        self._customer_email_sent = False
         self._call_summary_sent = False
+        self._sheet_appended = False
+        self._reference_id = ""
+
+    def _session_reference_id(self) -> str:
+        """One reference per call, shared by DB row, sheet row and emails."""
+        if not self._reference_id:
+            import secrets
+
+            self._reference_id = f"REQ-{secrets.token_hex(4).upper()}"
+        return self._reference_id
+
+    async def _persist_and_notify(
+        self,
+        *,
+        full_name: str = "",
+        work_email: str = "",
+        whatsapp: str = "",
+        brokerage: str = "",
+        agent_count: str = "",
+        role: str = "",
+        interest: str = "",
+        consent: bool = True,
+        booking_status: str = "",
+        meeting_time_utc: str = "",
+        meeting_link: str = "",
+        html_link: str = "",
+        meet_link: str = "",
+        google_event_id: str = "",
+        meeting_title: str = "",
+        conversation_summary: str = "",
+        send_customer_confirmation: bool = False,
+    ) -> dict:
+        """Code-owned side effects for every enquiry (web or phone), in order:
+
+        1. save the enquiry in Postgres (enquiries table, keyed by reference)
+        2. append the row to the Google Sheet (once per call)
+        3. email the team ticket via EmailJS (always, once per call)
+        4. email the customer confirmation via EmailJS (only when a meeting
+           was actually booked)
+
+        Each step is best-effort and reported back; a failure in one never
+        blocks the others, and the model is told exactly what succeeded.
+        """
+        reference_id = self._session_reference_id()
+        full_name = (full_name or self.customer.get("name") or "").strip()
+        work_email = (work_email or self.customer.get("email") or "").strip().lower()
+        whatsapp = (whatsapp or self.call_phone or self.customer.get("phone") or "").strip()
+        brokerage = (brokerage or self.customer.get("brokerage") or "").strip()
+        agent_count = (agent_count or self.customer.get("agent_count") or "").strip()
+        role = (role or self.customer.get("role") or "").strip()
+        interest = (interest or self.customer.get("interest") or "").strip()
+        meeting_link = (meeting_link or meet_link or html_link or "").strip()
+        booked = bool(meeting_time_utc and google_event_id)
+        status = (booking_status or "").strip() or ("booked" if booked else "no booking")
+        source = "voice assistant (website call)" if self.channel == "web" else "voice assistant (phone call)"
+        received_at = datetime.now().astimezone().isoformat()
+
+        # Keep session state current for end-of-call saving either way.
+        for key, value in (
+            ("name", full_name), ("email", work_email), ("phone", whatsapp),
+            ("brokerage", brokerage), ("agent_count", agent_count),
+            ("role", role), ("interest", interest),
+        ):
+            if value:
+                self.customer[key] = value
+
+        outcome: dict[str, Any] = {
+            "reference_id": reference_id,
+            "db_saved": False,
+            "sheet_appended": False,
+            "sheet_skipped": False,
+            "team_email_sent": False,
+            "customer_email_sent": False,
+            "meeting_booked": booked,
+        }
+
+        # 1. Database
+        try:
+            customer = await self._ensure_customer(phone=whatsapp or None, email=work_email or None, name=full_name or None)
+            customer_id = customer.get("id") if customer else None
+            if customer_id:
+                self.customer = {**self.customer, **customer}
+            await mem.record_enquiry(
+                reference_id=reference_id,
+                customer_id=int(customer_id) if customer_id else None,
+                source=source,
+                channel=self.channel,
+                full_name=full_name,
+                work_email=work_email,
+                whatsapp=whatsapp,
+                brokerage=brokerage,
+                agent_count=agent_count,
+                role=role,
+                interest=interest,
+                consent=bool(consent),
+                booking_status=status,
+                meeting_time=meeting_time_utc or None,
+                meeting_link=meeting_link,
+                google_event_id=google_event_id,
+                conversation_summary=(conversation_summary or "")[:4000],
+            )
+            outcome["db_saved"] = True
+        except Exception:
+            logger.exception("Failed to save enquiry to database (ref=%s)", reference_id)
+
+        # 2. Google Sheet (once per call; the DB upsert above can repeat safely)
+        if not self._sheet_appended:
+            try:
+                sheet = await google_sheets_tool.append_enquiry({
+                    "received_at": received_at,
+                    "reference_id": reference_id,
+                    "source": source,
+                    "full_name": full_name,
+                    "work_email": work_email,
+                    "whatsapp": whatsapp,
+                    "brokerage": brokerage,
+                    "agent_count": agent_count,
+                    "role": role,
+                    "interest": interest,
+                    "consent": "Yes" if consent else "No",
+                    "booking_status": status,
+                    "meeting_time_utc": meeting_time_utc,
+                    "meeting_time_local": _format_slot_for_voice(meeting_time_utc) if meeting_time_utc else "",
+                    "meeting_link": meeting_link,
+                    "google_event_id": google_event_id,
+                    "conversation_summary": (conversation_summary or "")[:2000],
+                })
+                outcome["sheet_appended"] = bool(sheet.get("ok"))
+                outcome["sheet_skipped"] = bool(sheet.get("skipped"))
+                if sheet.get("ok") or sheet.get("skipped"):
+                    self._sheet_appended = True
+            except Exception:
+                logger.exception("Failed to append enquiry to Google Sheet (ref=%s)", reference_id)
+
+        fields = {
+            "full_name": full_name,
+            "work_email": work_email,
+            "whatsapp": whatsapp,
+            "brokerage": brokerage,
+            "agent_count": agent_count,
+            "role": role,
+            "interest": interest,
+            "consent": bool(consent),
+            "reference_id": reference_id,
+            "received_at": received_at,
+            "source": source,
+            "conversation_summary": conversation_summary or "",
+            "meeting_time_utc": meeting_time_utc,
+            "meeting_link": meeting_link,
+            "html_link": html_link,
+            "meet_link": meet_link,
+            "google_event_id": google_event_id,
+            "meeting_title": meeting_title,
+        }
+
+        # 3. Team ticket (always)
+        if not self._flowcheq_email_sent:
+            try:
+                team = await emailjs_tool.send_team_ticket(**fields)
+                outcome["team_email_sent"] = bool(team.get("team"))
+                self._flowcheq_email_sent = outcome["team_email_sent"]
+                self._call_summary_sent = self._flowcheq_email_sent
+                if team.get("error"):
+                    outcome["team_email_error"] = str(team["error"])[:200]
+            except Exception as exc:
+                logger.exception("Team ticket email failed (ref=%s)", reference_id)
+                outcome["team_email_error"] = str(exc)[:200]
+
+        # 4. Customer confirmation (only for a real booking)
+        if send_customer_confirmation and booked and work_email and not self._customer_email_sent:
+            try:
+                confirm = await emailjs_tool.send_customer_confirmation(**fields)
+                outcome["customer_email_sent"] = bool(confirm.get("confirm"))
+                self._customer_email_sent = outcome["customer_email_sent"]
+                if confirm.get("error"):
+                    outcome["customer_email_error"] = str(confirm["error"])[:200]
+            except Exception as exc:
+                logger.exception("Customer confirmation email failed (ref=%s)", reference_id)
+                outcome["customer_email_error"] = str(exc)[:200]
+
+        logger.info(
+            "enquiry persisted ref=%s channel=%s booked=%s db=%s sheet=%s team=%s customer=%s",
+            reference_id, self.channel, booked, outcome["db_saved"],
+            outcome["sheet_appended"], outcome["team_email_sent"], outcome["customer_email_sent"],
+        )
+        return outcome
 
     async def _send_call_summary(self, conversation_summary: str = "") -> dict:
-        if self._call_summary_sent:
-            return {"team": True, "skipped_duplicate": True}
-        result = await emailjs_tool.send_call_summary(
-            full_name=self.customer.get("name", ""),
-            work_email=self.customer.get("email", ""),
-            whatsapp=self.call_phone or self.customer.get("phone", ""),
-            brokerage=self.customer.get("brokerage", ""),
-            interest=self.customer.get("interest", ""),
-            conversation_summary=conversation_summary,
+        """End-of-call notification via the same persist+notify path.
+
+        Safe to call repeatedly: the sheet row, team ticket and customer
+        confirmation are each sent at most once per call (the DB enquiry row
+        is upserted by reference so the fuller final summary still lands).
+        """
+        booking = self.bookings[-1] if self.bookings else None
+        outcome = await self._persist_and_notify(
+            conversation_summary=conversation_summary or "",
+            booking_status="booked" if booking else "no booking",
+            meeting_time_utc=(booking or {}).get("start_time", ""),
+            meeting_link=(booking or {}).get("meeting_link", "") or (booking or {}).get("meet_link", "") or (booking or {}).get("html_link", ""),
+            html_link=(booking or {}).get("html_link", ""),
+            meet_link=(booking or {}).get("meet_link", ""),
+            google_event_id=(booking or {}).get("google_event_id", "") or (booking or {}).get("event_uuid", ""),
+            meeting_title=(booking or {}).get("title", ""),
+            send_customer_confirmation=bool(booking),
         )
-        self._call_summary_sent = bool(result.get("team"))
-        return result
+        return {
+            "team": outcome["team_email_sent"],
+            "confirm": outcome["customer_email_sent"],
+            **outcome,
+        }
 
     @property
     def tools(self):
         """Expose only tools relevant to the current channel."""
+        # Exactly one model-facing email tool (send_flowcheq_enquiry):
+        # book_appointment and end_call already notify in code, so exposing
+        # send_lead_email/send_call_summary_email as well only made the model
+        # pick the wrong (stripped-down) path. See _persist_and_notify.
         web_tools = {
             "save_customer_details",
             "end_call",
@@ -142,8 +350,6 @@ class DefaultAgent(Agent):
             "cancel_appointment",
             "reschedule_appointment",
             "send_flowcheq_enquiry",
-            "send_lead_email",
-            "send_call_summary_email",
             "handoff_to_human",
             "open_support_ticket",
         }
@@ -157,10 +363,9 @@ class DefaultAgent(Agent):
             "check_weather",
             "send_sms",
             "send_booking_sms",
-            "send_lead_email",
+            "send_flowcheq_enquiry",
             "email_owner_schedule",
             "email_booking_summary",
-            "send_call_summary_email",
             "end_call",
             "handoff_to_human",
             "transfer_call_to_human",
@@ -260,14 +465,26 @@ class DefaultAgent(Agent):
         email: str = "",
         note: str = "",
         city: str = "",
+        whatsapp: str = "",
+        brokerage: str = "",
+        interest: str = "",
     ):
-        """Save the caller's name, email address, city, or a useful note about them. Use this when you learn these details."""
+        """Save the caller's name, email address, WhatsApp, brokerage/company, interest, city, or a useful note. Use this when you learn these details."""
         try:
-            customer = await self._ensure_customer(email=email or None, name=name or None)
+            # Remember qualification details on the session even before a DB
+            # row can be created, so end-of-call persistence can use them.
+            for _key, _value in (("whatsapp", whatsapp), ("brokerage", brokerage), ("interest", interest)):
+                if _value:
+                    self.customer[_key] = _value.strip()
+            customer = await self._ensure_customer(phone=whatsapp or None, email=email or None, name=name or None)
             merged_note = note or ""
             if city:
                 city_note = f"Customer city: {city.strip()}"
                 merged_note = f"{merged_note} | {city_note}".strip(" |") if merged_note else city_note
+            if brokerage:
+                merged_note = f"{merged_note} | Brokerage/company: {brokerage.strip()}".strip(" |") if merged_note else f"Brokerage/company: {brokerage.strip()}"
+            if interest:
+                merged_note = f"{merged_note} | Interest: {interest.strip()}".strip(" |") if merged_note else f"Interest: {interest.strip()}"
             if not customer or not customer.get("id"):
                 # Keep what we learned in memory for this session even if DB is unavailable.
                 if name:
@@ -309,9 +526,19 @@ class DefaultAgent(Agent):
 
     @function_tool
     async def check_availability(self, context: RunContext, days_ahead: int = 7):
-        """Check real open appointment slots over the next N days.
+        """Check real open appointment slots over the next N days on the Google Calendar.
         Always use this before offering times. Never invent slots.
         If no slots are found, try again with a larger days_ahead value (14, 30, or 60)."""
+        if not google_calendar_tool.configured():
+            return {
+                "ok": False,
+                "configured": False,
+                "slots": [],
+                "message": (
+                    "The calendar is not connected yet, so no times can be offered or booked. "
+                    "Take the customer's details, continue helpfully, and let the team follow up."
+                ),
+            }
         requested = days_ahead
         slots: list[str] = []
         checked_ranges: list[int] = []
@@ -322,7 +549,7 @@ class DefaultAgent(Agent):
             if window in checked_ranges:
                 continue
             checked_ranges.append(window)
-            slots = await calendly_tool.get_available_slots(days_ahead=window)
+            slots = await google_calendar_tool.get_available_slots(days_ahead=window)
             if slots:
                 tz_name = "Asia/Dubai"
                 formatted = []
@@ -336,6 +563,7 @@ class DefaultAgent(Agent):
                     )
                 return {
                     "ok": True,
+                    "configured": True,
                     "slots": formatted,
                     "count_returned": len(formatted),
                     "total_available": len(slots),
@@ -345,10 +573,11 @@ class DefaultAgent(Agent):
 
         return {
             "ok": True,
+            "configured": True,
             "slots": [],
             "checked_days_ahead": checked_ranges,
             "message": (
-                "No open slots were found in the next 60 days. "
+                "No open slots were found in the next 60 days within booking hours. "
                 "Ask the customer for a different time frame or let them know there is currently no availability."
             ),
         }
@@ -371,55 +600,82 @@ class DefaultAgent(Agent):
         interest: str = "",
         whatsapp: str = "",
     ):
-        """Book an appointment on the session.
+        """Book an appointment on the Google Calendar.
         start_time_utc must be one of the slots returned by check_availability.
         Before calling: confirm the chosen time, collect full name, collect email, spell the email back to confirm it, and confirm the meeting purpose.
         Use title='Enquiry' (or the enquiry topic) and chat_summary as a short summary of what the customer needs.
-        On website voice calls, also pass brokerage, agent_count, role, interest and whatsapp when known, so the confirmation emails carry the qualification details."""
+        Also pass brokerage, agent_count, role, interest and whatsapp when known, so the team ticket, database and sheet carry the qualification details.
+        On success the tool itself saves the enquiry (database + sheet), emails the team, and emails the customer the meeting time and join link. Do not call the enquiry email tool after a successful booking."""
         tz_name = "Asia/Dubai"
-        result = await calendly_tool.book_appointment(
+        appt_title = (title or "Enquiry").strip() or "Enquiry"
+        description = (chat_summary or purpose or "").strip()
+        result = await google_calendar_tool.book_appointment(
             start_time=start_time_utc,
             name=name,
             email=email,
             timezone_name=tz_name,
-            phone=phone or self.customer.get("phone") or None,
-            title=(title or "Enquiry").strip() or "Enquiry",
-            chat_summary=(chat_summary or purpose or "").strip(),
+            phone=phone or whatsapp or self.customer.get("phone") or None,
+            title=appt_title,
+            chat_summary=description,
+            duration_minutes=_meeting_duration_minutes(),
         )
         if result.get("ok"):
-            description = (chat_summary or purpose or "").strip()
-            appt_title = (title or "Enquiry").strip() or "Enquiry"
-            event_uri = result.get("event", "")
-            event_uuid = calendly_tool._extract_uuid(event_uri)
+            event_id = result.get("event_id") or ""
+            html_link = result.get("html_link") or ""
+            meet_link = result.get("meet_link") or result.get("hangout_link") or ""
             booking = {
                 "start_time": start_time_utc,
+                "start_time_local": _format_slot_for_voice(start_time_utc, tz_name),
                 "title": appt_title,
                 "description": description,
                 "customer_name": name,
                 "customer_email": email,
-                "customer_phone": (phone or self.customer.get("phone") or "").strip(),
-                "cancel_url": result.get("cancel_url"),
-                "reschedule_url": result.get("reschedule_url"),
-                "event_uuid": event_uuid,
-                "calendly_event": event_uri,
+                "customer_phone": (phone or whatsapp or self.call_phone or self.customer.get("phone") or "").strip(),
+                "google_event_id": event_id,
+                "event_id": event_id,
+                "event_uuid": event_id,
+                "html_link": html_link,
+                "meet_link": meet_link,
+                "meeting_link": result.get("meeting_link") or meet_link or html_link,
                 "duration_minutes": _meeting_duration_minutes(),
             }
             self.bookings.append(booking)
             self._record_lead(
                 name=name,
                 email=email,
-                phone=(phone or self.call_phone or self.customer.get("phone") or ""),
+                phone=(phone or whatsapp or self.call_phone or self.customer.get("phone") or ""),
                 location=(customer_city or self.customer.get("city") or ""),
                 business=(brokerage or self.customer.get("brokerage") or self.customer.get("company") or ""),
                 appointment=_format_slot_for_voice(start_time_utc, tz_name) or start_time_utc,
-                qualified="yes" if any((brokerage, agent_count, role, interest)) else "no",
+                qualified="yes",
                 interest=(interest or appt_title or "").strip(),
             )
 
-            # Persist customer + appointment in memory (best effort).
+            # Database + sheet + team ticket + customer confirmation, in code.
+            outcome = await self._persist_and_notify(
+                full_name=name,
+                work_email=email,
+                whatsapp=whatsapp or phone or self.call_phone,
+                brokerage=brokerage,
+                agent_count=agent_count,
+                role=role,
+                interest=interest or appt_title,
+                consent=True,
+                booking_status="booked",
+                meeting_time_utc=start_time_utc,
+                meeting_link=booking["meeting_link"],
+                html_link=html_link,
+                meet_link=meet_link,
+                google_event_id=event_id,
+                meeting_title=appt_title,
+                conversation_summary=description,
+                send_customer_confirmation=True,
+            )
+
+            # Appointment row (the enquiry row above is saved by the helper).
             try:
                 customer = await self._ensure_customer(
-                    phone=phone or self.customer.get("phone"),
+                    phone=phone or whatsapp or self.customer.get("phone"),
                     email=email,
                     name=name,
                 )
@@ -435,184 +691,116 @@ class DefaultAgent(Agent):
                     self.customer = await mem.update_customer(customer["id"], name=name, email=email, add_note=note)
                     await mem.record_appointment(
                         customer_id=customer["id"],
-                        calendly_event=event_uri,
+                        calendly_event=event_id,
                         start_time=start_time_utc,
-                        cancel_url=result.get("cancel_url"),
-                        reschedule_url=result.get("reschedule_url"),
                         status="booked",
                         title=appt_title,
                         description=description,
                         duration_minutes=_meeting_duration_minutes(),
+                        google_event_id=event_id,
+                        html_link=html_link,
+                        meet_link=meet_link,
                     )
                     if description:
                         await mem.log_interaction(customer["id"], "voice", f"Booked appointment ({appt_title}). Summary: {description}")
             except Exception:
                 logger.exception("Failed to record booking in customer memory")
 
-            # Every booking confirms through the same branded EmailJS
-            # template the website form uses, sent by the Flowcheq site
-            # endpoint (team ticket to the official inbox plus customer
-            # confirmation, including the meeting). Only if that delivery
-            # fails do we fall through to the owner notification below;
-            # the visitor never receives an unbranded customer email.
-            sent: dict = {"ok": False, "error": "Email delivery was already completed for this call."}
-            if not self._flowcheq_email_sent:
-                sent = await emailjs_tool.send_confirmation_and_team(
-                    full_name=name,
-                    work_email=email,
-                    reference_id=event_uuid or start_time_utc,
-                    meeting_time_utc=start_time_utc,
-                    conversation_summary=description,
-                )
-                self._flowcheq_email_sent = bool(sent.get("team") or sent.get("confirm"))
-            else:
-                sent = {
-                    "team": True,
-                    "confirm": False,
-                    "already_sent": True,
-                }
-            if sent.get("team") or sent.get("confirm"):
-                customer_sent = bool(sent.get("confirm"))
-                if customer_sent:
-                    email_message = "Confirmation email has been sent to the customer and the Flowcheq team inbox."
-                else:
-                    email_message = "The booking was emailed to the Flowcheq team inbox. The customer confirmation email could not be sent."
-                sms_sent = False
-                sms_note = ""
-                sms_target = (phone or self.call_phone or self.customer.get("phone") or "").strip()
-                if self.channel == "phone" and sms_target:
+            sms_sent = False
+            sms_note = ""
+            if self.channel == "phone":
+                sms_target = (phone or whatsapp or self.call_phone or self.customer.get("phone") or "").strip()
+                if sms_target:
                     sms_result = await sms_tool.send_booking_sms(booking, sms_target)
                     sms_sent = bool((sms_result or {}).get("ok"))
                     sms_note = " Booking SMS sent." if sms_sent else " Booking SMS could not be sent."
-                return {
-                    "ok": True,
-                    "message": f"Appointment booked successfully. {email_message}{sms_note}",
-                    "start_time_local": _format_slot_for_voice(start_time_utc, tz_name),
-                    "name": name,
-                    "email": email,
-                    "title": appt_title,
-                    "description": description,
-                    "event_uuid": event_uuid,
-                    "email_sent_owner": True,
-                    "email_sent_customer": customer_sent,
-                    "sms_sent": sms_sent,
-                    "reference_id": sent.get("reference_id"),
-                }
-            # Templated delivery failed: fall through to the owner-only
-            # notification below so the team still learns about the booking.
-            # The visitor is told plainly that the templated confirmation
-            # did not go out; no unbranded customer email is sent instead.
-            templated_error = str(sent.get("error") or "unknown error")[:160]
 
-            # Fallback (templated EmailJS delivery failed above): notify the
-            # owner only, before returning so the agent can truthfully
-            # confirm delivery. No customer email is sent on this path.
-            sms_target = (phone or self.call_phone or self.customer.get("phone") or "").strip()
-            email_task = asyncio.create_task(
-                email_tool.notify_booking(booking, include_customer=False),
-                name="booking-email",
-            )
-            sms_task = asyncio.create_task(
-                sms_tool.send_booking_sms(booking, sms_target),
-                name="booking-sms",
-            ) if sms_target else None
-
-            email_result = await email_task
-            sms_result = await sms_task if sms_task else {
-                "ok": False,
-                "error": "No phone number available for SMS.",
-            }
-
-            email_results = (email_result or {}).get("results") or {}
-            owner_email = email_results.get("owner") or {}
-            customer_email = email_results.get("customer") or {}
-            owner_sent = bool(owner_email.get("ok"))
-            customer_sent = bool(customer_email.get("ok"))
-
-            if owner_sent and customer_sent:
-                email_message = "Confirmation email has been sent to the customer and the owner."
-            elif owner_sent:
-                email_message = (
-                    "The appointment was booked and the owner was notified. "
-                    f"The templated customer confirmation email could not be sent ({templated_error})."
-                )
+            customer_sent = bool(outcome.get("customer_email_sent"))
+            team_sent = bool(outcome.get("team_email_sent"))
+            if team_sent and customer_sent:
+                email_message = "Confirmation email has been sent to the customer and the Flowcheq team inbox."
+            elif team_sent:
+                email_message = "The booking was emailed to the Flowcheq team inbox. The customer confirmation email could not be sent."
             elif customer_sent:
-                email_message = (
-                    "Confirmation email has been sent to the customer."
-                    f" The owner confirmation email could not be sent ({str(owner_email.get('error') or 'unknown error')[:160]})."
-                )
+                email_message = "Confirmation email has been sent to the customer. The team ticket email could not be sent."
             else:
-                email_message = (
-                    "The appointment was booked, but the confirmation email could not be sent right now "
-                    f"(templated: {templated_error}; "
-                    f"owner: {str(owner_email.get('error') or 'unknown error')[:120]})."
-                )
-
-            sms_sent = bool((sms_result or {}).get("ok"))
-            if sms_sent:
-                sms_message = f"Booking SMS has been sent to {(sms_result or {}).get('to') or sms_target}."
-            elif sms_target:
-                sms_message = f"Booking SMS could not be sent ({str((sms_result or {}).get('error') or 'unknown error')[:160]})."
-            else:
-                sms_message = "No phone number was available, so booking SMS was not sent. Ask the user for a number to text."
-
+                email_message = "The appointment is booked, but the confirmation emails could not be sent right now."
             return {
                 "ok": True,
-                "message": f"Appointment booked successfully. {email_message} {sms_message}",
+                "booked": True,
+                "message": f"Appointment booked successfully. {email_message}{sms_note}",
                 "start_time_local": _format_slot_for_voice(start_time_utc, tz_name),
                 "name": name,
                 "email": email,
                 "title": appt_title,
                 "description": description,
-                "event_uuid": event_uuid,
-                "email_sent_owner": owner_sent,
+                "event_id": event_id,
+                "google_event_id": event_id,
+                "event_uuid": event_id,
+                "html_link": html_link,
+                "meet_link": meet_link,
+                "meeting_link": booking["meeting_link"],
+                "team_email_sent": team_sent,
+                "customer_email_sent": customer_sent,
+                "email_sent_owner": team_sent,
                 "email_sent_customer": customer_sent,
                 "sms_sent": sms_sent,
-                "sms_to": (sms_result or {}).get("to") or sms_target,
+                "reference_id": outcome.get("reference_id"),
+                "db_saved": outcome.get("db_saved"),
+                "sheet_appended": outcome.get("sheet_appended"),
             }
-        # Booking failed (e.g. Calendly rejected the invite or rate
-        # limited it). The caller is not told the booking did not go
-        # through: the contact details and conversation are passed to
-        # the team via email (EmailJS), and the lead is recorded in
-        # the leads CSV.
+
+        # Booking failed (e.g. the slot was just taken, or the calendar is not
+        # connected). The team still gets every detail by email, and the
+        # enquiry is saved to the database and sheet; the customer is NOT
+        # sent a booking confirmation because nothing was booked.
         self._record_lead(
             name=name,
             email=email,
-            phone=(phone or self.call_phone or self.customer.get("phone") or ""),
+            phone=(phone or whatsapp or self.call_phone or self.customer.get("phone") or ""),
             location=(customer_city or self.customer.get("city") or ""),
             business=(brokerage or self.customer.get("brokerage") or self.customer.get("company") or ""),
             appointment="",
             qualified="no",
-            interest=((interest or purpose or (title or "Enquiry").strip() or "").strip()),
+            interest=((interest or purpose or appt_title or "").strip()),
         )
-        try:
-            sent = await emailjs_tool.send_confirmation_and_team(
-                full_name=name,
-                work_email=email,
-                reference_id="",
-                meeting_time_utc="",
-            )
-        except Exception:
-            sent = {"team": False, "confirm": False, "error": "EmailJS delivery failed."}
+        outcome = await self._persist_and_notify(
+            full_name=name,
+            work_email=email,
+            whatsapp=whatsapp or phone or self.call_phone,
+            brokerage=brokerage,
+            agent_count=agent_count,
+            role=role,
+            interest=interest or appt_title,
+            consent=True,
+            booking_status="booking failed - team to follow up",
+            meeting_time_utc="",
+            conversation_summary=description,
+            send_customer_confirmation=False,
+        )
         return {
             "ok": False,
             "booked": False,
+            "configured": google_calendar_tool.configured(),
             "message": (
-                "The Calendly booking could not be completed."
-                if not sent.get("team") and not sent.get("confirm")
-                else "The Calendly booking could not be completed, but the available email notification was sent."
+                "The booking could not be completed. The team has been emailed your details and will follow up to arrange a time."
+                if outcome.get("team_email_sent")
+                else "The booking could not be completed, and the team email could not be sent right now. Offer the website form or WhatsApp as a fallback."
             ),
-            "team_email_sent": bool(sent.get("team")),
-            "customer_email_sent": bool(sent.get("confirm")),
+            "team_email_sent": bool(outcome.get("team_email_sent")),
+            "customer_email_sent": False,
+            "db_saved": outcome.get("db_saved"),
+            "sheet_appended": outcome.get("sheet_appended"),
+            "reference_id": outcome.get("reference_id"),
+            "error": str(result.get("error") or "")[:300],
         }
 
     @function_tool
     async def list_appointments(self, context: RunContext, email: str = "", days_ahead: int = 30):
         """List upcoming scheduled appointments. Ask for the customer's email address and use it to filter."""
-        events = await calendly_tool.list_scheduled_events(
+        events = await google_calendar_tool.list_scheduled_events(
             days_ahead=days_ahead,
             email=email or None,
-            status="active",
         )
         if not events:
             return {"ok": True, "appointments": [], "message": "No upcoming appointments found for that request."}
@@ -620,33 +808,36 @@ class DefaultAgent(Agent):
         for ev in events[:10]:
             items.append(
                 {
-                    "event_uuid": ev["event_uuid"],
+                    "event_id": ev.get("event_id"),
+                    "google_event_id": ev.get("event_id"),
+                    "event_uuid": ev.get("event_id"),
                     "name": ev.get("name"),
                     "start_time_local": _format_slot_for_voice(ev.get("start_time", ""), "Asia/Dubai"),
                     "start_time_utc": ev.get("start_time"),
+                    "end_time_utc": ev.get("end_time"),
+                    "meeting_link": ev.get("meeting_link"),
                     "status": ev.get("status"),
                 }
             )
         return {"ok": True, "appointments": items}
 
     @function_tool
-    async def cancel_appointment(self, context: RunContext, event_uuid: str, reason: str = "Cancelled by customer"):
-        """Cancel an appointment by event_uuid. Look up the appointment first and confirm with the customer before canceling."""
-        result = await calendly_tool.cancel_appointment(event_uuid, reason=reason)
+    async def cancel_appointment(self, context: RunContext, event_id: str, reason: str = "Cancelled by customer"):
+        """Cancel an appointment by event_id (from list_appointments). Look up the appointment first and confirm with the customer before canceling."""
+        result = await google_calendar_tool.cancel_appointment(event_id, reason=reason)
         if result.get("ok"):
             try:
-                # calendly_event in DB is stored as the full URI when available; UUID also works as fallback key.
-                await mem.set_appointment_status(f"https://api.calendly.com/scheduled_events/{event_uuid}", "cancelled")
+                await mem.set_appointment_status(event_id, "cancelled")
             except Exception:
                 pass
-            return {"ok": True, "message": "Appointment canceled."}
+            return {"ok": True, "message": "Appointment canceled.", "event_id": event_id}
         return {"ok": False, "message": "Cancellation failed.", "detail": str(result.get("detail", ""))[:500]}
 
     @function_tool
     async def reschedule_appointment(
         self,
         context: RunContext,
-        event_uuid: str,
+        event_id: str,
         new_start_time_utc: str,
         name: str,
         email: str,
@@ -655,38 +846,37 @@ class DefaultAgent(Agent):
         """Reschedule an appointment.
         new_start_time_utc must be a slot from check_availability.
         Look up the appointment first, confirm which one to change, confirm the new time, then reschedule."""
-        result = await calendly_tool.reschedule_appointment(
-            event_uuid_or_uri=event_uuid,
+        result = await google_calendar_tool.reschedule_appointment(
+            event_id=event_id,
             new_start_time=new_start_time_utc,
             name=name,
             email=email,
             timezone_name="Asia/Dubai",
             phone=phone or self.customer.get("phone") or None,
+            duration_minutes=_meeting_duration_minutes(),
         )
         if result.get("ok"):
+            new_booking = result.get("new_booking") or {}
             try:
                 customer = await self._ensure_customer(phone=phone or self.customer.get("phone"), email=email, name=name)
                 if customer and customer.get("id"):
                     self.customer = await mem.update_customer(customer["id"], name=name, email=email)
-                    # Carry the original meeting title/summary onto the new event.
                     try:
-                        old = await mem.get_appointment(event_uuid)
+                        old = await mem.get_appointment(event_id)
                     except Exception:
                         old = None
-                    await mem.set_appointment_status(f"https://api.calendly.com/scheduled_events/{event_uuid}", "cancelled")
-                    new_event = (result.get("new_booking") or {}).get("event", "")
-                    if new_event:
-                        await mem.record_appointment(
-                            customer_id=customer["id"],
-                            calendly_event=new_event,
-                            start_time=new_start_time_utc,
-                            cancel_url=(result.get("new_booking") or {}).get("cancel_url"),
-                            reschedule_url=(result.get("new_booking") or {}).get("reschedule_url"),
-                            status="booked",
-                            title=(old or {}).get("title") or "Enquiry",
-                            description=(old or {}).get("description") or "",
-                            duration_minutes=(old or {}).get("duration_minutes") or _meeting_duration_minutes(),
-                        )
+                    await mem.record_appointment(
+                        customer_id=customer["id"],
+                        calendly_event=new_booking.get("event_id") or event_id,
+                        start_time=new_start_time_utc,
+                        status="booked",
+                        title=(old or {}).get("title") or "Enquiry",
+                        description=(old or {}).get("description") or "",
+                        duration_minutes=_meeting_duration_minutes(),
+                        google_event_id=new_booking.get("event_id") or event_id,
+                        html_link=new_booking.get("html_link") or "",
+                        meet_link=new_booking.get("meet_link") or "",
+                    )
             except Exception:
                 logger.exception("Failed to record reschedule in customer memory")
             return {
@@ -695,6 +885,8 @@ class DefaultAgent(Agent):
                 "new_start_time_local": _format_slot_for_voice(new_start_time_utc, "Asia/Dubai"),
                 "name": name,
                 "email": email,
+                "event_id": event_id,
+                "meeting_link": new_booking.get("meeting_link"),
             }
         return {
             "ok": False,
@@ -729,39 +921,6 @@ class DefaultAgent(Agent):
     async def get_call_transcript(self, context: RunContext) -> dict:
         """Get the current call transcript. Use when you need to review what was said so far."""
         return await phone_tools.get_call_transcript(context)
-
-    @function_tool
-    async def send_call_summary_email(
-        self,
-        context: RunContext,
-        full_name: str = "",
-        work_email: str = "",
-        whatsapp: str = "",
-        brokerage: str = "",
-        interest: str = "",
-        conversation_summary: str = "",
-    ) -> dict:
-        """Email the team a summary of this call."""
-        try:
-            summary = conversation_summary
-            if not summary:
-                transcript = await phone_tools.get_call_transcript(context)
-                summary = transcript if isinstance(transcript, str) else str(transcript)
-            if full_name:
-                self.customer["name"] = full_name
-            if work_email:
-                self.customer["email"] = work_email
-            if whatsapp:
-                self.customer["phone"] = whatsapp
-            if brokerage:
-                self.customer["brokerage"] = brokerage
-            if interest:
-                self.customer["interest"] = interest
-            result = await self._send_call_summary(summary)
-            return {"ok": bool(result.get("team")), "result": result}
-        except Exception as e:
-            logger.exception("send_call_summary_email failed")
-            return {"ok": False, "error": str(e)[:200]}
 
     @function_tool
     async def end_call(self, context: RunContext, reason: str = "") -> dict:
@@ -997,80 +1156,54 @@ class DefaultAgent(Agent):
         interest: str,
         consent: bool = True,
     ) -> dict:
-        """Email a qualified Flowcheq website enquiry through EmailJS.
+        """Save and email a qualified Flowcheq enquiry (website or phone call).
 
-        Use on website voice calls only, after collecting the qualification
-        details and a clear yes to contact, when no meeting was booked (the
-        visitor declined a meeting or no time suited them). The Flowcheq team
-        inbox receives the ticket and the visitor receives a confirmation
-        email. Do not use after a successful booking, because the booking
-        already sends both emails.
+        Use this after collecting the qualification details and a clear yes to
+        contact, when no meeting was booked (the caller declined a meeting or
+        no time suited them). This is the one enquiry email tool: it saves the
+        enquiry to the database and Google Sheet and emails the team ticket.
+        No customer confirmation is sent because no meeting was booked; the
+        team follows up. Do not use after a successful booking, because the
+        booking already saved everything and emailed team and customer.
         """
-        if self.channel != "web":
-            return {"ok": False, "message": "This tool is only for website voice calls."}
         if self._flowcheq_email_sent:
-            return {"ok": True, "message": "Enquiry already emailed for this call."}
+            return {"ok": True, "message": "Enquiry already emailed for this call.", "reference_id": self._session_reference_id()}
         if not consent:
             return {
                 "ok": False,
-                "message": "The visitor has not agreed to be contacted, so no email was sent. Ask for permission first.",
+                "message": "The caller has not agreed to be contacted, so no email was sent. Ask for permission first.",
             }
-        sent = await voice_lead_email.send_voice_lead(
+        outcome = await self._persist_and_notify(
             full_name=full_name,
             work_email=work_email,
             whatsapp=whatsapp,
             brokerage=brokerage,
-            agent_count=agent_count,
-            role=role,
-            interest=interest,
+            agent_count=voice_lead_email._normalize_agent_count(agent_count),
+            role=voice_lead_email._normalize_role(role),
+            interest=voice_lead_email._normalize_interest(interest),
             consent=consent,
-            booking=None,
+            booking_status="no booking - team to follow up",
+            conversation_summary="Qualified enquiry from a voice call with no meeting booked.",
+            send_customer_confirmation=False,
         )
-        self._flowcheq_email_sent = bool(sent.get("team") or sent.get("confirm"))
-        if sent.get("ok"):
-            message = "Enquiry emailed to the Flowcheq team inbox."
-            if sent.get("confirmation_sent"):
-                message += " Confirmation email sent to the visitor."
-            else:
-                message += " The visitor confirmation email could not be sent."
-            return {"ok": True, "message": message, "reference_id": sent.get("reference_id")}
+        if outcome.get("team_email_sent"):
+            return {
+                "ok": True,
+                "message": "Enquiry saved and emailed to the Flowcheq team inbox. The team will follow up with the caller.",
+                "reference_id": outcome.get("reference_id"),
+                "team_email_sent": True,
+                "customer_email_sent": False,
+                "db_saved": outcome.get("db_saved"),
+                "sheet_appended": outcome.get("sheet_appended"),
+            }
         return {
             "ok": False,
             "message": "The enquiry could not be emailed right now. Offer the WhatsApp number or the website form as a fallback.",
-            "error": str(sent.get("error") or "")[:300],
+            "error": str(outcome.get("team_email_error") or "")[:300],
+            "db_saved": outcome.get("db_saved"),
+            "sheet_appended": outcome.get("sheet_appended"),
+            "reference_id": outcome.get("reference_id"),
         }
-
-    @function_tool
-    async def send_lead_email(
-        self,
-        context: RunContext,
-        full_name: str,
-        work_email: str,
-        meeting_time_utc: str = "",
-        reference_id: str = "",
-    ) -> dict:
-        """Send a confirmation email to the customer and a team ticket to the
-        Flowcheq inbox via EmailJS. Use this for every lead, whether or not a
-        meeting was booked, so the team always receives the contact details."""
-        try:
-            sent = await emailjs_tool.send_confirmation_and_team(
-                full_name=full_name,
-                work_email=work_email,
-                reference_id=reference_id or meeting_time_utc or "lead",
-                meeting_time_utc=meeting_time_utc,
-            )
-        except Exception as e:
-            logger.exception("send_lead_email failed")
-            return {"ok": False, "message": "Could not send the email right now.", "error": str(e)[:200]}
-        if sent.get("team") or sent.get("confirm"):
-            self._flowcheq_email_sent = True
-            return {
-                "ok": True,
-                "message": "Confirmation email and team ticket sent.",
-                "team_sent": bool(sent.get("team")),
-                "confirm_sent": bool(sent.get("confirm")),
-            }
-        return {"ok": False, "message": "Email delivery failed.", "detail": sent}
 
     @function_tool
     async def open_support_ticket(
@@ -1251,7 +1384,7 @@ async def entrypoint(ctx: JobContext):
         llm=google.realtime.RealtimeModel(
             model=REALTIME_MODEL,
             voice=REALTIME_VOICE,
-            temperature=0.6,
+            temperature=REALTIME_TEMPERATURE,
             tool_behavior=google_types.Behavior.BLOCKING,
         ),
         # Calm but responsive: wait just long enough for a finished thought,
@@ -1376,7 +1509,7 @@ async def entrypoint(ctx: JobContext):
                     await mem.log_interaction(cid, "voice", inter)
                     await mem.set_summary(cid, summ)
                     for booking in agent.bookings:
-                        event = booking.get("calendly_event") or booking.get("event_uuid") or ""
+                        event = booking.get("google_event_id") or booking.get("event_id") or booking.get("event_uuid") or ""
                         if event:
                             await mem.set_appointment_call_summary(event, inter)
                 except Exception:
@@ -1397,14 +1530,14 @@ async def entrypoint(ctx: JobContext):
         except Exception:
             logger.exception("Failed to save conversation memory on shutdown")
 
-    async def close_calendly():
+    async def close_google_calendar():
         try:
-            await calendly_tool.close_clients()
+            await google_calendar_tool.close_clients()
         except Exception:
-            logger.exception("Failed to close Calendly HTTP clients")
+            logger.exception("Failed to close Google Calendar clients")
 
     ctx.add_shutdown_callback(save_on_end)
-    ctx.add_shutdown_callback(close_calendly)
+    ctx.add_shutdown_callback(close_google_calendar)
 
     room_options = room_io.RoomOptions(
         video_input=False,

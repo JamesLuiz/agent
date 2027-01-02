@@ -24,7 +24,7 @@ types-protobuf==7.35.1.20261122
 python-dotenv==1.2.4
 PyYAML==6.0.4
 
-# HTTP (calendly_tool)
+# HTTP (google_calendar_tool, google_sheets_tool, emailjs_tool)
 httpx==0.29.0
 
 # Database (customer_memory.py → Supabase Postgres)

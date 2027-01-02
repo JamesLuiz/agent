@@ -56,6 +56,140 @@ async def close_pool() -> None:
         _pool = None
 
 
+_enquiries_ready = False
+
+
+async def _ensure_enquiry_schema() -> None:
+    """Create the enquiries table and Google columns on appointments once."""
+    global _enquiries_ready
+    if _enquiries_ready:
+        return
+    p = await pool()
+    async with p.acquire() as c:
+        await c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS enquiries (
+                id                   BIGSERIAL PRIMARY KEY,
+                customer_id          BIGINT REFERENCES customers(id) ON DELETE SET NULL,
+                reference_id         TEXT UNIQUE NOT NULL,
+                source               TEXT NOT NULL DEFAULT '',
+                channel              TEXT NOT NULL DEFAULT '',
+                full_name            TEXT NOT NULL DEFAULT '',
+                work_email           TEXT NOT NULL DEFAULT '',
+                whatsapp             TEXT NOT NULL DEFAULT '',
+                brokerage            TEXT NOT NULL DEFAULT '',
+                agent_count          TEXT NOT NULL DEFAULT '',
+                role                 TEXT NOT NULL DEFAULT '',
+                interest             TEXT NOT NULL DEFAULT '',
+                consent              BOOLEAN NOT NULL DEFAULT false,
+                booking_status       TEXT NOT NULL DEFAULT '',
+                meeting_time         TIMESTAMPTZ,
+                meeting_link         TEXT NOT NULL DEFAULT '',
+                google_event_id      TEXT NOT NULL DEFAULT '',
+                conversation_summary TEXT NOT NULL DEFAULT '',
+                created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
+        await c.execute(
+            "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS google_event_id TEXT"
+        )
+        await c.execute(
+            "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS html_link TEXT"
+        )
+        await c.execute(
+            "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS meet_link TEXT"
+        )
+    _enquiries_ready = True
+
+
+async def record_enquiry(
+    *,
+    reference_id: str,
+    customer_id: int | None = None,
+    source: str = "",
+    channel: str = "",
+    full_name: str = "",
+    work_email: str = "",
+    whatsapp: str = "",
+    brokerage: str = "",
+    agent_count: str = "",
+    role: str = "",
+    interest: str = "",
+    consent: bool = False,
+    booking_status: str = "",
+    meeting_time: str | None = None,
+    meeting_link: str = "",
+    google_event_id: str = "",
+    conversation_summary: str = "",
+) -> dict:
+    """Save one voice enquiry (web or phone) keyed by reference_id.
+
+    Re-recording the same reference (e.g. booking mid-call, then the fuller
+    end-of-call summary) updates the row instead of duplicating it.
+    """
+    await _ensure_enquiry_schema()
+    ref = _safe_str(reference_id)
+    if not ref:
+        raise ValueError("reference_id is required")
+    meeting_dt = None
+    if meeting_time:
+        try:
+            meeting_dt = datetime.fromisoformat(str(meeting_time).replace("Z", "+00:00"))
+        except Exception:
+            meeting_dt = None
+    p = await pool()
+    async with p.acquire() as c:
+        row = await c.fetchrow(
+            """
+            INSERT INTO enquiries (
+                customer_id, reference_id, source, channel, full_name, work_email,
+                whatsapp, brokerage, agent_count, role, interest, consent,
+                booking_status, meeting_time, meeting_link, google_event_id,
+                conversation_summary
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+            ON CONFLICT (reference_id) DO UPDATE SET
+                customer_id = COALESCE(EXCLUDED.customer_id, enquiries.customer_id),
+                source = CASE WHEN EXCLUDED.source = '' THEN enquiries.source ELSE EXCLUDED.source END,
+                channel = CASE WHEN EXCLUDED.channel = '' THEN enquiries.channel ELSE EXCLUDED.channel END,
+                full_name = CASE WHEN EXCLUDED.full_name = '' THEN enquiries.full_name ELSE EXCLUDED.full_name END,
+                work_email = CASE WHEN EXCLUDED.work_email = '' THEN enquiries.work_email ELSE EXCLUDED.work_email END,
+                whatsapp = CASE WHEN EXCLUDED.whatsapp = '' THEN enquiries.whatsapp ELSE EXCLUDED.whatsapp END,
+                brokerage = CASE WHEN EXCLUDED.brokerage = '' THEN enquiries.brokerage ELSE EXCLUDED.brokerage END,
+                agent_count = CASE WHEN EXCLUDED.agent_count = '' THEN enquiries.agent_count ELSE EXCLUDED.agent_count END,
+                role = CASE WHEN EXCLUDED.role = '' THEN enquiries.role ELSE EXCLUDED.role END,
+                interest = CASE WHEN EXCLUDED.interest = '' THEN enquiries.interest ELSE EXCLUDED.interest END,
+                consent = enquiries.consent OR EXCLUDED.consent,
+                booking_status = CASE WHEN EXCLUDED.booking_status = '' THEN enquiries.booking_status ELSE EXCLUDED.booking_status END,
+                meeting_time = COALESCE(EXCLUDED.meeting_time, enquiries.meeting_time),
+                meeting_link = CASE WHEN EXCLUDED.meeting_link = '' THEN enquiries.meeting_link ELSE EXCLUDED.meeting_link END,
+                google_event_id = CASE WHEN EXCLUDED.google_event_id = '' THEN enquiries.google_event_id ELSE EXCLUDED.google_event_id END,
+                conversation_summary = CASE WHEN char_length(EXCLUDED.conversation_summary) > char_length(enquiries.conversation_summary) THEN EXCLUDED.conversation_summary ELSE enquiries.conversation_summary END,
+                updated_at = now()
+            RETURNING *
+            """,
+            customer_id,
+            ref,
+            _safe_str(source),
+            _safe_str(channel),
+            _safe_str(full_name),
+            _safe_str(work_email).lower(),
+            _safe_str(whatsapp),
+            _safe_str(brokerage),
+            _safe_str(agent_count),
+            _safe_str(role),
+            _safe_str(interest),
+            bool(consent),
+            _safe_str(booking_status),
+            meeting_dt,
+            _safe_str(meeting_link),
+            _safe_str(google_event_id),
+            _safe_str(conversation_summary),
+        )
+    return dict(row)
+
+
 def _safe_str(val: object | None) -> str:
     if val is None:
         return ""
@@ -200,20 +334,34 @@ async def record_appointment(
     title: str = "Enquiry",
     description: str = "",
     duration_minutes: int = 45,
+    google_event_id: str = "",
+    html_link: str = "",
+    meet_link: str = "",
 ) -> None:
+    # Google Calendar events are stored by event id in the legacy
+    # calendly_event column (kept for compatibility with existing rows and
+    # queries); the Google ids/links also live in their own columns.
+    await _ensure_enquiry_schema()
     p = await pool()
     start_dt = datetime.fromisoformat(start_time.replace("Z", "+00:00"))
     title = _safe_str(title) or "Enquiry"
     description = _safe_str(description)
+    event_key = _safe_str(calendly_event) or _safe_str(google_event_id) or _safe_str(html_link)
+    google_event_id = _safe_str(google_event_id) or event_key
+    html_link = _safe_str(html_link)
+    meet_link = _safe_str(meet_link)
     try:
         duration = max(1, int(duration_minutes))
     except Exception:
         duration = 45
     async with p.acquire() as c:
         await c.execute(
-            """INSERT INTO appointments (customer_id, calendly_event, start_time, status, cancel_url, reschedule_url, title, description, duration_minutes)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            """INSERT INTO appointments (customer_id, calendly_event, start_time, status, cancel_url, reschedule_url, title, description, duration_minutes, google_event_id, html_link, meet_link)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                ON CONFLICT (calendly_event) DO UPDATE SET
+                 google_event_id = CASE WHEN EXCLUDED.google_event_id = '' THEN appointments.google_event_id ELSE EXCLUDED.google_event_id END,
+                 html_link = CASE WHEN EXCLUDED.html_link = '' THEN appointments.html_link ELSE EXCLUDED.html_link END,
+                 meet_link = CASE WHEN EXCLUDED.meet_link = '' THEN appointments.meet_link ELSE EXCLUDED.meet_link END,
                  customer_id = EXCLUDED.customer_id,
                  start_time = EXCLUDED.start_time,
                  status = EXCLUDED.status,
@@ -238,7 +386,7 @@ async def record_appointment(
                    ELSE appointments.summary_sent_at
                  END""",
             customer_id,
-            calendly_event,
+            event_key,
             start_dt,
             status,
             cancel_url,
@@ -246,18 +394,23 @@ async def record_appointment(
             title,
             description,
             duration,
+            google_event_id,
+            html_link,
+            meet_link,
         )
 
 
 async def get_appointment(calendly_event: str) -> dict | None:
-    """Fetch one appointment by Calendly UUID or full scheduled-event URI."""
+    """Fetch one appointment by Google event id or legacy Calendly URI/UUID."""
     key = _safe_str(calendly_event).rstrip("/").split("/")[-1]
     if not key:
         return None
+    await _ensure_enquiry_schema()
     p = await pool()
     row = await p.fetchrow(
         """SELECT * FROM appointments
             WHERE calendly_event = $1 OR calendly_event LIKE '%/' || $1
+               OR google_event_id = $1
             ORDER BY id DESC LIMIT 1""",
         key,
     )
@@ -265,7 +418,7 @@ async def get_appointment(calendly_event: str) -> dict | None:
 
 
 async def set_appointment_call_summary(calendly_event: str, call_summary: str) -> None:
-    """Attach the end-of-call summary to a booking (UUID or full Calendly URI)."""
+    """Attach the end-of-call summary to a booking (Google event id or legacy Calendly URI)."""
     key = _safe_str(calendly_event).rstrip("/").split("/")[-1]
     summary = _safe_str(call_summary)
     if not key or not summary:

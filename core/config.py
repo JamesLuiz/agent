@@ -8,9 +8,14 @@ _ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(_ROOT / ".env")
 load_dotenv(_ROOT / ".env.local", override=False)
 
-# Calendly
-CALENDLY_TOKEN = os.getenv("CALENDLY_TOKEN", "")
-CALENDLY_EVENT_TYPE_URI = os.getenv("CALENDLY_EVENT_TYPE_URI", "")
+# Google Calendar + Sheets (service account; see tools/google_auth.py)
+GOOGLE_SERVICE_ACCOUNT_JSON = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "")
+GOOGLE_SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "")
+GOOGLE_CALENDAR_ID = os.getenv("GOOGLE_CALENDAR_ID", "")
+GOOGLE_SPREADSHEET_ID = os.getenv(
+    "GOOGLE_SPREADSHEET_ID", "1Oqi3cNAFaPVcaq3d7Va0H68xqcQAkjWo0SEO6iaXYKk"
+)
+GOOGLE_SHEET_RANGE = os.getenv("GOOGLE_SHEET_RANGE", "Sheet1!A:Z")
 
 # Database (Supabase Postgres). Accept DB_URL as an alias.
 DATABASE_URL = os.getenv("DATABASE_URL", "") or os.getenv("DB_URL", "")

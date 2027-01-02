@@ -160,16 +160,16 @@ async def get_scheduling_instructions(ctx: Any) -> dict:
     """T1 — Get the current scheduling rules for the business.
 
     Use this when the caller wants to book, reschedule, or cancel an
-    appointment. The instructions come from the business's Calendly
-    configuration and are read dynamically so they stay current.
+    appointment. The instructions come from the central prompt module
+    and are read dynamically so they stay current.
 
     Returns the scheduling instructions as plain text the agent can
     speak.
     """
     try:
-        from tools import calendly_tool
+        from tools import google_calendar_tool
 
-        instructions = calendly_tool.get_scheduling_instructions()
+        instructions = google_calendar_tool.get_scheduling_instructions()
         return {
             "ok": True,
             "instructions": instructions,

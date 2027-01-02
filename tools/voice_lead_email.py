@@ -1,11 +1,10 @@
-"""EmailJS delivery for Flowcheq website voice calls.
+"""Legacy site-posted voice lead delivery + enum normalizers.
 
-The voice agent qualifies website visitors and books Calendly demo meetings.
-Once a call produces a qualified lead (with a booking when the visitor
-agreed to a meeting), this module posts the lead to the Flowcheq site
-endpoint POST /api/voice-leads. That endpoint holds the EmailJS keys and
-sends the team ticket to the official inbox plus a confirmation email to
-the visitor, using the same branded templates as the website form.
+The agent now emails directly via tools/emailjs_tool.py (the same EmailJS
+templates) for both website and phone calls, and its _normalize_* helpers
+below are reused for that path. This module is kept only so the Flowcheq
+site endpoint POST /api/voice-leads remains usable; the agent no longer
+posts bookings to it.
 
 Required env:
     AGENT_WEBHOOK_SECRET        Shared secret with the Flowcheq site API.

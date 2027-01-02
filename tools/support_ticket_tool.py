@@ -105,9 +105,37 @@ async def create_support_ticket(
     else:
         ticket["id"] = ticket_id
 
+    # Branded EmailJS first (team ticket with the issue + customer receipt);
+    # fall back to the custom Brevo/SMTP owner emails when EmailJS is not set.
     email_result = {"ok": False, "error": "Email was not attempted."}
     try:
-        email_result = await email_tool.notify_support_ticket(ticket)
+        from tools import emailjs_tool
+
+        if emailjs_tool.configured():
+            fields = {
+                "full_name": ticket["customer_name"],
+                "work_email": ticket["customer_email"],
+                "whatsapp": ticket["customer_phone"],
+                "interest": f"Support ticket #{ticket.get('id')}: {ticket['issue']}",
+                "reference_id": f"TICKET-{ticket.get('id') or 'new'}",
+                "conversation_summary": ticket["conversation_summary"],
+                "source": "voice assistant (support ticket)",
+            }
+            team = await emailjs_tool.send_team_ticket(**fields)
+            customer = {"confirm": False}
+            if ticket["customer_email"]:
+                customer = await emailjs_tool.send_customer_confirmation(**fields)
+            email_result = {
+                "ok": bool(team.get("team") or customer.get("confirm")),
+                "results": {
+                    "owner": {"ok": bool(team.get("team"))},
+                    "customer": {"ok": bool(customer.get("confirm"))},
+                },
+                "provider": "emailjs",
+            }
+        else:
+            email_result = await email_tool.notify_support_ticket(ticket)
+            email_result["provider"] = "brevo/smtp"
     except Exception as exc:
         logger.exception("Failed to send support ticket emails")
         email_result = {"ok": False, "error": str(exc)[:300]}
